@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { QrCode, Save, Wand2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
@@ -133,6 +133,46 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
     setSelected(f.id)
   }
 
+  // ---- drag & drop positioning (mouse + touch) -----------------------------
+  const dragRef = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number; scale: { x: number; y: number }; moved: boolean } | null>(null)
+
+  const onFieldPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>, f: TemplateField) => {
+      const canvas = e.currentTarget.parentElement
+      if (!canvas) return
+      const rect = canvas.getBoundingClientRect()
+      dragRef.current = {
+        id: f.id,
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: f.x,
+        origY: f.y,
+        scale: { x: tpl.width_px / rect.width, y: tpl.height_px / rect.height },
+        moved: false,
+      }
+      setSelected(f.id)
+      e.currentTarget.setPointerCapture(e.pointerId)
+    },
+    [tpl.width_px, tpl.height_px]
+  )
+
+  const onFieldPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      const d = dragRef.current
+      if (!d) return
+      const dx = (e.clientX - d.startX) * d.scale.x
+      const dy = (e.clientY - d.startY) * d.scale.y
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) d.moved = true
+      const snap = (v: number) => Math.max(0, Math.round(v / 5) * 5)
+      updateField(d.id, { x: snap(d.origX + dx), y: snap(d.origY + dy) })
+    },
+    [updateField]
+  )
+
+  const onFieldPointerUp = useCallback(() => {
+    dragRef.current = null
+  }, [])
+
   return (
     <>
       <PageHeader
@@ -195,9 +235,12 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
               <button
                 type="button"
                 key={f.id}
-                onClick={() => setSelected(f.id)}
-                aria-label={`Field ${f.placeholder}`}
-                className="absolute cursor-pointer"
+                onPointerDown={(e) => onFieldPointerDown(e, f)}
+                onPointerMove={onFieldPointerMove}
+                onPointerUp={onFieldPointerUp}
+                onPointerCancel={onFieldPointerUp}
+                aria-label={`Field ${f.placeholder} — drag to reposition`}
+                className="absolute cursor-move touch-none"
                 style={{
                   left: `${(f.x / tpl.width_px) * 100}%`,
                   top: `${(f.y / tpl.height_px) * 100}%`,
@@ -227,7 +270,8 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
             ))}
           </div>
           <p className="mt-2 text-xs text-[var(--muted-foreground)]">
-            Preview at {tpl.width_px}×{tpl.height_px}px. Click a field to edit its properties.
+            Preview at {tpl.width_px}×{tpl.height_px}px. <strong>Drag fields directly on the preview</strong> (mouse or
+            finger) to reposition them, or type exact X/Y values on the right.
           </p>
         </div>
 

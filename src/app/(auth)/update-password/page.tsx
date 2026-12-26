@@ -29,7 +29,7 @@ export default function UpdatePasswordPage() {
     } = await supabase.auth.getUser()
     if (user) await supabase.from('profiles').update({ must_change_password: false }).eq('id', user.id)
     setDone(true)
-    setTimeout(() => router.replace('/volunteer'), 800)
+    setTimeout(() => router.replace('/dashboard'), 800)
   }
 
   return (

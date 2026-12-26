@@ -12,6 +12,7 @@ import { fmtDateTime } from '@/lib/utils'
 interface UserRow {
   id: string
   full_name: string
+  email: string | null
   user_roles: { role: string; is_active: boolean } | null
   is_active: boolean
   last_login_at: string | null
@@ -24,8 +25,23 @@ export default function UsersPage() {
   const [form, setForm] = useState({ email: '', full_name: '', role: 'system_admin' as 'system_admin' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [link, setLink] = useState<string | null>(null)
+  const [result, setResult] = useState<{
+    email_sent: boolean
+    email_error?: string | null
+    temp_password?: string
+    message?: string
+    existing?: boolean
+  } | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  const [resetTarget, setResetTarget] = useState<UserRow | null>(null)
+
+  async function resetFor(row: UserRow) {
+    setResetTarget(row)
+    setError(null)
+    setOpen(true)
+    setResult(null)
+    await submit({ email: row.email, action: 'reset_password' })
+  }
 
   useEffect(() => {
     void load()
@@ -35,24 +51,38 @@ export default function UsersPage() {
     const supabase = createClient()
     const { data } = await supabase
       .from('profiles')
-      .select('id, full_name, is_active, last_login_at, user_roles(role, is_active)')
+      .select('id, full_name, is_active, last_login_at, email, user_roles(role, is_active)')
       .order('created_at', { ascending: false })
       .limit(200)
     setRows((data ?? []) as unknown as UserRow[])
   }
 
-  async function invite() {
+  async function submit(payload: Record<string, unknown>) {
     setBusy(true)
     setError(null)
     const res = await fetch('/api/users/invite', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(form),
+      body: JSON.stringify(payload),
     })
-    const json = (await res.json()) as { invite_link?: string; error?: string }
+    const json = (await res.json()) as {
+      ok?: boolean
+      email_sent?: boolean
+      email_error?: string | null
+      temp_password?: string
+      message?: string
+      existing?: boolean
+      error?: string
+    }
     setBusy(false)
     if (json.error) return setError(json.error)
-    setLink(json.invite_link ?? null)
+    setResult({
+      email_sent: json.email_sent ?? false,
+      email_error: json.email_error,
+      temp_password: json.temp_password,
+      message: json.message,
+      existing: json.existing,
+    })
     await load()
   }
 
@@ -77,7 +107,7 @@ export default function UsersPage() {
         title="Users & roles"
         description="Manage administrators. Event-specific access is granted per event in its Volunteers/Admins settings."
         actions={
-          <Button onClick={() => { setOpen(true); setLink(null); setError(null) }}>
+          <Button onClick={() => { setOpen(true); setResult(null); setError(null); setResetTarget(null) }}>
             <UserPlus className="h-4 w-4" aria-hidden /> Invite administrator
           </Button>
         }
@@ -115,9 +145,14 @@ export default function UsersPage() {
                 <td><Badge tone={r.is_active ? 'success' : 'danger'}>{r.is_active ? 'active' : 'disabled'}</Badge></td>
                 <td className="text-[var(--muted-foreground)]">{fmtDateTime(r.last_login_at)}</td>
                 <td>
-                  <Button variant="secondary" size="sm" onClick={() => toggleActive(r)}>
-                    {r.is_active ? 'Deactivate' : 'Activate'}
-                  </Button>
+                  <div className="flex gap-2">
+                    <Button variant="secondary" size="sm" onClick={() => toggleActive(r)}>
+                      {r.is_active ? 'Deactivate' : 'Activate'}
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => resetFor(r)}>
+                      Reset password
+                    </Button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -125,13 +160,41 @@ export default function UsersPage() {
         </table>
       </div>
 
-      <Dialog open={open} onClose={() => setOpen(false)} title="Invite administrator">
-        {link ? (
+      <Dialog open={open} onClose={() => { setOpen(false); setResetTarget(null) }} title={resetTarget ? `Reset password — ${resetTarget.full_name || resetTarget.email}` : 'Invite administrator'}>
+        {result ? (
           <div className="space-y-3 text-sm">
-            <p>Share this invite link — the administrator sets their own password on first login:</p>
-            <code className="block truncate rounded-xl border border-[rgb(var(--border))] p-3 text-xs">{link}</code>
+            {result.message ? (
+              <p className="text-[var(--muted-foreground)]">{result.message}</p>
+            ) : result.email_sent ? (
+              <p className="text-[var(--success)]">
+                {resetTarget ? 'Password reset — ' : 'Account created — '}
+                the credentials were emailed to <strong>{resetTarget?.email ?? form.email}</strong>. They'll be asked
+                to set their own password on first login.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-[var(--warning)]">
+                  {resetTarget ? 'Password reset, but the email could not be sent' : 'Account created, but the email could not be sent'}
+                  {result.email_error ? `: ${result.email_error}` : ''}. Share these credentials with them manually:
+                </p>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 truncate rounded-xl border border-[rgb(var(--border))] p-3 text-xs">{result.temp_password}</code>
+                  <Button
+                    variant="secondary"
+                    onClick={() => navigator.clipboard?.writeText(`${result.temp_password}`)}
+                  >
+                    Copy
+                  </Button>
+                </div>
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  Email: {resetTarget?.email ?? form.email} · They log in at /login and are immediately asked to set a new password.
+                </p>
+              </div>
+            )}
             <Button className="w-full" onClick={() => setOpen(false)}>Done</Button>
           </div>
+        ) : resetTarget ? (
+          <p className="text-sm text-[var(--muted-foreground)]">Generating a new password…</p>
         ) : (
           <div className="space-y-4">
             <Field label="Full name" htmlFor="u-name"><Input id="u-name" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} /></Field>
@@ -144,8 +207,12 @@ export default function UsersPage() {
                 <option value="super_admin">Super Admin</option>
               </Select>
             </Field>
+            <p className="text-xs text-[var(--muted-foreground)]">
+              The system generates a temporary password and emails it to them automatically — no invite links. They set
+              their own password on first login.
+            </p>
             {error ? <p role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
-            <Button className="w-full" onClick={invite} disabled={busy}>{busy ? 'Inviting…' : 'Send invite'}</Button>
+            <Button className="w-full" onClick={() => submit(form)} disabled={busy}>{busy ? 'Creating…' : 'Create account & email credentials'}</Button>
           </div>
         )}
       </Dialog>

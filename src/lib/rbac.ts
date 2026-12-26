@@ -24,26 +24,19 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   } = await supabase.auth.getUser()
   if (!user) return null
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('full_name, must_change_password, is_active')
-    .eq('id', user.id)
-    .single()
+  // profile and role lookups are independent — run them in parallel
+  const [profileRes, roleRes] = await Promise.all([
+    supabase.from('profiles').select('full_name, must_change_password, is_active').eq('id', user.id).single(),
+    supabase.from('user_roles').select('role').eq('user_id', user.id).eq('is_active', true).limit(1).maybeSingle(),
+  ])
+  const profile = profileRes.data
   if (!profile?.is_active) return null
-
-  const { data: roleRow } = await supabase
-    .from('user_roles')
-    .select('role')
-    .eq('user_id', user.id)
-    .eq('is_active', true)
-    .limit(1)
-    .maybeSingle()
 
   return {
     id: user.id,
     email: user.email ?? '',
     fullName: profile.full_name ?? '',
-    role: (roleRow?.role as AppRole) ?? null,
+    role: (roleRes.data?.role as AppRole) ?? null,
     mustChangePassword: profile.must_change_password ?? false,
   }
 }
@@ -56,6 +49,8 @@ export async function requireAdmin(): Promise<SessionUser> {
     redirect('/volunteer')
   }
   if (!user.role) redirect('/login')
+  // accounts created with an auto-generated password must set a new one first
+  if (user.mustChangePassword) redirect('/update-password')
   return user
 }
 
