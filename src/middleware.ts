@@ -37,6 +37,10 @@ export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname
   const isPublic = PUBLIC_PATHS.some((p) => path.startsWith(p)) || path === '/'
 
+  // API routes authenticate themselves with Bearer secrets (CRON_SECRET,
+  // EMAIL_WEBHOOK_SECRET) — no browser session, so skip the cookie gate.
+  if (path.startsWith('/api/')) return response
+
   if (!user && !isPublic && !path.startsWith('/scanner/')) {
     // scanner pages authenticate themselves against the event; admins redirect
     const url = request.nextUrl.clone()
