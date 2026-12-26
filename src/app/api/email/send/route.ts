@@ -1,0 +1,92 @@
+import { NextResponse, type NextRequest } from 'next/server'
+import { createServerSupabase } from '@/lib/supabase/server'
+import { getSessionUser, isAdminRole } from '@/lib/rbac'
+
+/** Create a bulk email job: recipients are queued as email_logs for the worker. */
+export async function POST(request: NextRequest) {
+  const user = await getSessionUser()
+  if (!user || !isAdminRole(user.role)) {
+    return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
+  }
+
+  const body = (await request.json()) as unknown as {
+    event_id: string
+    from_name: string
+    from_address: string
+    reply_to?: string
+    subject: string
+    body_html: string
+    body_text?: string
+    cc?: string
+    bcc?: string
+    attachment_kind: 'ticket_pdf' | 'ticket_link' | 'none'
+    registration_ids: string[] // empty = all active with tickets
+  }
+
+  const supabase = await createServerSupabase()
+  const { data: event } = await supabase
+    .from('events')
+    .select('id')
+    .eq('id', body.event_id)
+    .is('deleted_at', null)
+    .single()
+  if (!event) return NextResponse.json({ error: 'Event not found or not authorized' }, { status: 403 })
+
+  // recipients: registrations with a generated, non-revoked ticket
+  let query = supabase
+    .from('event_registrations')
+    .select('id, participants!inner(email, full_name), tickets(id, status)')
+    .eq('event_id', body.event_id)
+    .eq('status', 'active')
+    .is('deleted_at', null)
+    .not('participants.email', 'is', null)
+  if (body.registration_ids?.length) query = query.in('id', body.registration_ids)
+
+  const { data: regs, error } = await query
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+
+  const recipients = (regs ?? []).filter((r) => r.tickets?.some((t: { status: string }) => t.status !== 'revoked'))
+  if (!recipients.length) {
+    return NextResponse.json({ error: 'No recipients with valid tickets/emails found. Generate tickets first.' }, { status: 400 })
+  }
+
+  const idempotencyKey = `job-${body.event_id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const { data: job, error: jobErr } = await supabase
+    .from('email_jobs')
+    .insert({
+      event_id: body.event_id,
+      job_type: 'ticket',
+      from_name: body.from_name,
+      from_address: body.from_address,
+      reply_to: body.reply_to || null,
+      cc: body.cc || null,
+      bcc: body.bcc || null,
+      subject: body.subject,
+      body_html: body.body_html,
+      body_text: body.body_text || null,
+      attachment_kind: body.attachment_kind,
+      total_recipients: recipients.length,
+      created_by: user.id,
+      idempotency_key: idempotencyKey,
+    })
+    .select('id')
+    .single()
+  if (jobErr) return NextResponse.json({ error: jobErr.message }, { status: 500 })
+
+  const logs = recipients.map((r) => ({
+    job_id: job.id,
+    registration_id: r.id,
+    to_email: (r.participants as unknown as { email: string }).email,
+    status: 'queued' as const,
+  }))
+  // insert in batches of 500 (duplicate-send protection: unique per job+registration)
+  for (let i = 0; i < logs.length; i += 500) {
+    const { error: logErr } = await supabase.from('email_logs').upsert(logs.slice(i, i + 500), {
+      onConflict: 'job_id,registration_id',
+      ignoreDuplicates: false,
+    })
+    if (logErr) return NextResponse.json({ error: logErr.message }, { status: 500 })
+  }
+
+  return NextResponse.json({ ok: true, job_id: job.id, queued: logs.length })
+}
