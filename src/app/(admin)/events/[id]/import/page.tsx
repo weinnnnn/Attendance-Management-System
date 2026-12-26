@@ -45,6 +45,7 @@ export default function ImportPage({ params }: { params: Promise<{ id: string }>
   const [summary, setSummary] = useState<{ imported: number; updated: number; skipped: number; failed: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
   useMemo(() => {
@@ -151,10 +152,42 @@ export default function ImportPage({ params }: { params: Promise<{ id: string }>
       />
 
       {step === 'upload' ? (
-        <div className="glass flex flex-col items-center gap-4 p-10 text-center">
-          <FileUp className="h-10 w-10 text-[var(--muted-foreground)]" aria-hidden />
-          <p className="font-medium">Upload registration file</p>
-          <p className="text-sm text-[var(--muted-foreground)]">CSV, XLSX or XLS. The first sheet is read; headers become mappable columns.</p>
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label="Upload registration file: drag and drop a file here, or click to browse"
+          onClick={() => fileRef.current?.click()}
+          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && fileRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault()
+            setDragging(true)
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault()
+            setDragging(false)
+            const file = e.dataTransfer.files?.[0]
+            if (file) onFile(file)
+          }}
+          className={`glass flex flex-col items-center gap-4 border-2 border-dashed p-10 text-center transition-colors ${
+            dragging
+              ? 'border-[var(--primary)] bg-[var(--primary)]/5'
+              : 'border-[rgb(var(--border))]'
+          }`}
+        >
+          <FileUp className={`h-10 w-10 ${dragging ? 'text-[var(--primary)]' : 'text-[var(--muted-foreground)]'}`} aria-hidden />
+          <p className="font-medium">{dragging ? 'Drop the file here' : 'Drag & drop your file here'}</p>
+          <p className="text-sm text-[var(--muted-foreground)]">
+            …or click to browse. CSV, XLSX or XLS (e.g. a Google Forms export). The first sheet is read; headers become mappable columns.
+          </p>
+          <Button onClick={(e) => { e.stopPropagation(); fileRef.current?.click() }}>
+            <FileUp className="h-4 w-4" aria-hidden /> Choose file
+          </Button>
+          {error ? (
+            <p role="alert" className="text-sm text-[var(--danger)]">
+              {error}
+            </p>
+          ) : null}
           <input
             ref={fileRef}
             type="file"
@@ -163,14 +196,6 @@ export default function ImportPage({ params }: { params: Promise<{ id: string }>
             id="import-file"
             onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
           />
-          <Button onClick={() => fileRef.current?.click()}>
-            <FileUp className="h-4 w-4" aria-hidden /> Choose file
-          </Button>
-          {error ? (
-            <p role="alert" className="text-sm text-[var(--danger)]">
-              {error}
-            </p>
-          ) : null}
         </div>
       ) : null}
 

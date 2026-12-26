@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/admin'
+import { getSessionUser, isAdminRole } from '@/lib/rbac'
 import { resolveProvider } from '@/lib/email/provider'
 import { buildPlaceholderData, renderPlaceholders } from '@/lib/placeholders'
 import { renderTicketPdf } from '@/lib/ticket-pdf'
@@ -202,5 +203,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  // manual trigger: an authenticated admin session works too (the "Run worker
+  // now" button calls this from the browser, without the cron secret)
+  const user = await getSessionUser()
+  if (user && isAdminRole(user.role)) return processJobs()
   return GET(request)
 }

@@ -6,6 +6,8 @@ import { Button } from './button'
 
 /**
  * Accessible dialog (WCAG: focus trap, ESC to close, aria-modal, labelled).
+ * The effect depends only on `open` — onClose is read through a ref — so
+ * parent re-renders (e.g. typing in a form field) never steal focus.
  */
 export function Dialog({
   open,
@@ -21,13 +23,15 @@ export function Dialog({
   wide?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
   useEffect(() => {
     if (!open) return
     const previouslyFocused = document.activeElement as HTMLElement | null
     ref.current?.querySelector<HTMLElement>('input,select,textarea,button')?.focus()
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') onCloseRef.current()
       if (e.key === 'Tab' && ref.current) {
         const els = Array.from(
           ref.current.querySelectorAll<HTMLElement>('a[href],button:not(:disabled),input,select,textarea,[tabindex]:not([tabindex="-1"])')
@@ -51,12 +55,12 @@ export function Dialog({
       document.body.style.overflow = ''
       previouslyFocused?.focus()
     }
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-6" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-6" onMouseDown={() => onCloseRef.current()}>
       <div
         ref={ref}
         role="dialog"
@@ -67,7 +71,7 @@ export function Dialog({
       >
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">{title}</h2>
-          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close dialog">
+          <Button variant="ghost" size="sm" onClick={() => onCloseRef.current()} aria-label="Close dialog">
             <X className="h-4 w-4" aria-hidden />
           </Button>
         </div>

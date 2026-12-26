@@ -39,6 +39,7 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<string | null>(null)
   const [jobs, setJobs] = useState<JobRow[]>([])
+  const [failures, setFailures] = useState<{ to_email: string; error_message: string | null }[]>([])
   const [showPreview, setShowPreview] = useState(false)
 
   useMemo(() => {
@@ -52,6 +53,17 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
         .order('created_at', { ascending: false })
         .limit(20)
       setJobs((jobRows ?? []) as JobRow[])
+      const jobIds = (jobRows ?? []).map((j) => j.id)
+      if (jobIds.length) {
+        const { data: failedLogs } = await supabase
+          .from('email_logs')
+          .select('to_email, error_message')
+          .in('job_id', jobIds)
+          .eq('status', 'failed')
+          .order('created_at', { ascending: false })
+          .limit(10)
+        setFailures((failedLogs ?? []) as { to_email: string; error_message: string | null }[])
+      }
       const { data: settings } = await supabase.from('system_settings').select('default_sender_name, org_email').single()
       if (settings) {
         setForm((f) => ({ ...f, from_name: settings.default_sender_name ?? f.from_name, from_address: settings.org_email ?? f.from_address }))
@@ -114,23 +126,57 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
     const json = (await res.json()) as { queued?: number; error?: string }
     setSending(false)
     if (!res.ok) return setError(json.error ?? 'Failed to create email job')
-    setResult(`Queued ${json.queued} personalized emails. The background worker sends ~25 per minute; delivery is confirmed by provider webhook, not the send API.`)
-    const { data: jobRows } = await supabase
+    // start sending immediately — don't wait for the daily cron
+    const workerMsg = await triggerWorker()
+    setResult(
+      `Queued ${json.queued} personalized emails. ${workerMsg ?? ''}`.trim()
+    )
+    const supabase2 = createClient()
+    const { data: jobRows } = await supabase2
       .from('email_jobs')
       .select('id, status, subject, total_recipients, processed, failed, created_at')
       .eq('event_id', eventId)
       .order('created_at', { ascending: false })
       .limit(20)
     setJobs((jobRows ?? []) as JobRow[])
+    const jobIds = (jobRows ?? []).map((j) => j.id)
+    if (jobIds.length) {
+      const { data: failedLogs } = await supabase2
+        .from('email_logs')
+        .select('to_email, error_message')
+        .in('job_id', jobIds)
+        .eq('status', 'failed')
+        .order('created_at', { ascending: false })
+        .limit(10)
+      setFailures((failedLogs ?? []) as { to_email: string; error_message: string | null }[])
+    }
     router.refresh()
   }
 
-  async function triggerWorker() {
-    setError(null)
+  async function triggerWorker(): Promise<string | null> {
     const res = await fetch('/api/email/process', { method: 'POST' })
     const json = (await res.json()) as { sent?: number; failed?: number; remaining?: number; error?: string }
-    if (json.error && res.status !== 401) setError(json.error)
-    else setResult(json.error ? json.error : `Worker processed: ${json.sent ?? 0} sent, ${json.failed ?? 0} failed, ${json.remaining ?? 0} remaining.`)
+    if (res.status === 401) return 'Worker could not start (authorization). Emails will send on the daily schedule — try "Run worker now" again.'
+    if (json.error) return `Worker error: ${json.error}`
+    return `Worker: ${json.sent ?? 0} sent, ${json.failed ?? 0} failed, ${json.remaining ?? 0} still queued.`
+  }
+
+  async function runWorkerNow() {
+    setError(null)
+    setResult('Running worker…')
+    const msg = await triggerWorker()
+    setResult(msg ?? 'Worker finished.')
+    if (eventId) {
+      const supabase = createClient()
+      const { data: jobRows } = await supabase
+        .from('email_jobs')
+        .select('id, status, subject, total_recipients, processed, failed, created_at')
+        .eq('event_id', eventId)
+        .order('created_at', { ascending: false })
+        .limit(20)
+      setJobs((jobRows ?? []) as JobRow[])
+    }
+    router.refresh()
   }
 
   return (
@@ -139,7 +185,7 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
         title="Email tickets"
         description="Compose personalized ticket emails. Bulk sending runs through a background queue with per-recipient tracking."
         actions={
-          <Button variant="secondary" onClick={triggerWorker}>
+          <Button variant="secondary" onClick={runWorkerNow}>
             Run worker now
           </Button>
         }
@@ -160,7 +206,11 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
         <div className="glass space-y-4 p-6">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="From name" htmlFor="from-name"><Input id="from-name" value={form.from_name} onChange={(e) => setForm({ ...form, from_name: e.target.value })} /></Field>
-            <Field label="From address" htmlFor="from-addr" hint="Must be a verified sender on your email provider">
+            <Field
+              label="From address"
+              htmlFor="from-addr"
+              hint="Must be a verified sender on your provider. Resend test mode: use onboarding@resend.dev (sends only to your own account email) until you verify a domain."
+            >
               <Input id="from-addr" type="email" value={form.from_address} onChange={(e) => setForm({ ...form, from_address: e.target.value })} />
             </Field>
             <Field label="CC" htmlFor="cc" hint="Comma-separated"><Input id="cc" value={form.cc} onChange={(e) => setForm({ ...form, cc: e.target.value })} /></Field>
@@ -217,8 +267,24 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
               </tbody>
             </table>
           )}
+          {failures.length > 0 ? (
+            <div className="mt-4 rounded-xl border border-[rgb(var(--border))] p-3">
+              <h3 className="text-sm font-semibold text-[var(--danger)]">Recent send failures</h3>
+              <ul className="mt-2 space-y-1 text-xs">
+                {failures.map((f, i) => (
+                  <li key={i} className="text-[var(--muted-foreground)]">
+                    <span className="font-medium text-[var(--danger)]">{f.to_email}</span>
+                    {f.error_message ? ` — ${f.error_message}` : ''}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-[var(--muted-foreground)]">
+                Common causes: unverified “From address” on your email provider, or recipient limit reached. Fix the cause, then uncheck “Only send to participants who have not received this email yet” to retry.
+              </p>
+            </div>
+          ) : null}
           <p className="mt-3 text-xs text-[var(--muted-foreground)]">
-            Configure Vercel Cron to call <code>/api/email/process</code> every minute, or use “Run worker now”.
+            Sending runs immediately when you click “Send to participants”, and the daily schedule clears anything left over. Use “Run worker now” anytime to retry or continue a queue.
           </p>
         </div>
       </div>

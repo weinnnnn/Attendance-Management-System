@@ -150,6 +150,12 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
         }
       />
 
+      <div className="glass mb-4 p-3 text-sm text-[var(--muted-foreground)]">
+        <span className="font-medium text-[var(--foreground)]">How to send tickets:</span>{' '}
+        1) upload a background and click “Save template” → 2) click “Generate all tickets” → 3) open{' '}
+        <strong>Email tickets</strong> in the sidebar and click “Send to participants”.
+      </div>
+
       {message ? (
         <p role="status" className="glass mb-4 p-3 text-sm">
           {message}
