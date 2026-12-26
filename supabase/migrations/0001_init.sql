@@ -231,6 +231,16 @@ alter table public.events
   add constraint events_ticket_template_fk foreign key (ticket_template_id) references public.templates(id),
   add constraint events_document_template_fk foreign key (document_template_id) references public.templates(id);
 
+-- ---------- 13a. devices (moved up: referenced by attendance_logs & offline_sync_batches) ----------
+create table public.devices (
+  id uuid primary key default gen_random_uuid(),
+  device_uuid uuid not null unique, -- client-generated persistent UUID
+  name text,
+  user_id uuid references public.profiles(id),
+  first_seen timestamptz not null default now(),
+  last_seen timestamptz not null default now()
+);
+
 -- ---------- 13. attendance_sessions (derived, complete in/out pairs) ----------
 create table public.attendance_sessions (
   id uuid primary key default gen_random_uuid(),
@@ -313,16 +323,6 @@ create table public.event_volunteers (
   unique (event_id, volunteer_id)
 );
 create index event_volunteers_volunteer_idx on public.event_volunteers (volunteer_id);
-
--- ---------- 18. devices ----------
-create table public.devices (
-  id uuid primary key default gen_random_uuid(),
-  device_uuid uuid not null unique, -- client-generated persistent UUID
-  name text,
-  user_id uuid references public.profiles(id),
-  first_seen timestamptz not null default now(),
-  last_seen timestamptz not null default now()
-);
 
 -- ---------- 19. offline_sync_batches ----------
 create table public.offline_sync_batches (
@@ -587,7 +587,9 @@ create policy participants_staff_read on public.participants for select
   );
 create policy participants_admin_write on public.participants for all
   using (public.is_system_admin()) with check (public.is_system_admin());
-create policy participants_event_admin_write on public.participants for insert, update
+create policy participants_event_admin_insert on public.participants for insert
+  with check (exists (select 1 from public.event_admins ea where ea.user_id = auth.uid()));
+create policy participants_event_admin_update on public.participants for update
   using (exists (select 1 from public.event_admins ea where ea.user_id = auth.uid()))
   with check (exists (select 1 from public.event_admins ea where ea.user_id = auth.uid()));
 
@@ -648,7 +650,10 @@ create policy volunteers_read on public.volunteers for select using (
   or exists (select 1 from public.event_volunteers ev join public.event_admins ea on ea.event_id = ev.event_id
              where ev.volunteer_id = volunteers.id and ea.user_id = auth.uid()));
 create policy volunteers_admin_all on public.volunteers for all using (public.is_system_admin());
-create policy volunteers_event_admin_manage on public.volunteers for insert, update using (
+create policy volunteers_event_admin_insert on public.volunteers for insert with check (
+  exists (select 1 from public.event_volunteers ev join public.event_admins ea on ea.event_id = ev.event_id
+          where ev.volunteer_id = volunteers.id and ea.user_id = auth.uid()));
+create policy volunteers_event_admin_update on public.volunteers for update using (
   exists (select 1 from public.event_volunteers ev join public.event_admins ea on ea.event_id = ev.event_id
           where ev.volunteer_id = volunteers.id and ea.user_id = auth.uid()))
   with check (
@@ -1093,7 +1098,7 @@ declare
   v_log_id uuid;
   v_existing public.attendance_logs;
   v_src public.scan_source := coalesce(p_source::public.scan_source, 'online');
-  v_is_offline := (v_src = 'offline');
+  v_is_offline boolean := (v_src = 'offline');
   v_conflict boolean := false;
   v_conflict_reason text := null;
   v_total integer;
