@@ -23,6 +23,37 @@ function hexToRgb(hex: string) {
   return rgb(parseInt(m[1], 16) / 255, parseInt(m[2], 16) / 255, parseInt(m[3], 16) / 255)
 }
 
+/**
+ * Resolve a template field's (font_family, bold, italic) to a pdf-lib
+ * standard font. Unknown/missing values fall back to Helvetica (old templates
+ * saved before font_family/italic existed).
+ */
+export function resolveFontName(f: {
+  font_family?: string | null
+  bold?: boolean | null
+  italic?: boolean | null
+}): StandardFonts {
+  const family = f.font_family ?? 'helvetica'
+  const style =
+    f.bold && f.italic ? 'BoldItalic' : f.bold ? 'Bold' : f.italic ? 'Italic' : ''
+  if (family === 'times') {
+    if (style === 'BoldItalic') return StandardFonts.TimesRomanBoldItalic
+    if (style === 'Bold') return StandardFonts.TimesRomanBold
+    if (style === 'Italic') return StandardFonts.TimesRomanItalic
+    return StandardFonts.TimesRoman
+  }
+  if (family === 'courier') {
+    if (style === 'BoldItalic') return StandardFonts.CourierBoldOblique
+    if (style === 'Bold') return StandardFonts.CourierBold
+    if (style === 'Italic') return StandardFonts.CourierOblique
+    return StandardFonts.Courier
+  }
+  if (style === 'BoldItalic') return StandardFonts.HelveticaBoldOblique
+  if (style === 'Bold') return StandardFonts.HelveticaBold
+  if (style === 'Italic') return StandardFonts.HelveticaOblique
+  return StandardFonts.Helvetica
+}
+
 export async function renderTicketPdf(input: TicketRenderInput): Promise<Uint8Array> {
   const pdf = await PDFDocument.create()
   // 72dpi PDF points from template pixels (1px ≈ 0.75pt) — preserves proportions
@@ -38,8 +69,12 @@ export async function renderTicketPdf(input: TicketRenderInput): Promise<Uint8Ar
     page.drawImage(embedded, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() })
   }
 
-  const font = await pdf.embedFont(StandardFonts.Helvetica)
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold)
+  // fonts are embedded lazily per variant actually used by the template
+  const fontCache = new Map<StandardFonts, Awaited<ReturnType<typeof pdf.embedFont>>>()
+  const getFont = async (name: StandardFonts) => {
+    if (!fontCache.has(name)) fontCache.set(name, await pdf.embedFont(name))
+    return fontCache.get(name)!
+  }
 
   let qrImage = null
   if (input.qrDataUrl?.startsWith('data:image/png;base64,')) {
@@ -62,8 +97,8 @@ export async function renderTicketPdf(input: TicketRenderInput): Promise<Uint8Ar
     }
 
     const { text } = renderPlaceholders(`{{${f.placeholder}}}`, input.data)
+    const useFont = await getFont(resolveFontName(f))
     const size = f.font_size * 0.75
-    const useFont = f.bold ? bold : font
     let textWidth = useFont.widthOfTextAtSize(text, size)
     // scale long text down to fit the field box
     if (textWidth > w && textWidth > 0) {

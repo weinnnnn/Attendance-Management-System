@@ -25,11 +25,17 @@ const TEXT_PLACEHOLDERS = [
   'event_name', 'event_date', 'event_venue', 'registration_number', 'ticket_number',
 ]
 
+const FONT_CSS: Record<string, string> = {
+  helvetica: 'Helvetica, Arial, sans-serif',
+  times: '"Times New Roman", Times, serif',
+  courier: '"Courier New", Courier, monospace',
+}
+
 const DEFAULT_FIELDS: TemplateField[] = [
-  { id: 'f1', type: 'text', placeholder: 'participant_name', x: 40, y: 60, w: 400, h: 40, font_size: 28, color: '#111111', align: 'left', bold: true },
-  { id: 'f2', type: 'text', placeholder: 'event_name', x: 40, y: 110, w: 400, h: 30, font_size: 18, color: '#444444', align: 'left', bold: false },
-  { id: 'f3', type: 'text', placeholder: 'ticket_number', x: 40, y: 150, w: 300, h: 26, font_size: 14, color: '#666666', align: 'left', bold: false },
-  { id: 'f4', type: 'qr', placeholder: 'qr_code', x: 700, y: 60, w: 200, h: 200, font_size: 16, color: '#111111', align: 'center', bold: false },
+  { id: 'f1', type: 'text', placeholder: 'participant_name', x: 40, y: 60, w: 400, h: 40, font_size: 28, color: '#111111', align: 'left', bold: true, italic: false, font_family: 'helvetica' },
+  { id: 'f2', type: 'text', placeholder: 'event_name', x: 40, y: 110, w: 400, h: 30, font_size: 18, color: '#444444', align: 'left', bold: false, italic: false, font_family: 'helvetica' },
+  { id: 'f3', type: 'text', placeholder: 'ticket_number', x: 40, y: 150, w: 300, h: 26, font_size: 14, color: '#666666', align: 'left', bold: false, italic: false, font_family: 'helvetica' },
+  { id: 'f4', type: 'qr', placeholder: 'qr_code', x: 700, y: 60, w: 200, h: 200, font_size: 16, color: '#111111', align: 'center', bold: false, italic: false, font_family: 'helvetica' },
 ]
 
 export default function TicketsPage({ params }: { params: Promise<{ id: string }> }) {
@@ -90,8 +96,9 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
     setMessage(null)
   }
 
-  async function save() {
-    if (!eventId) return
+  /** Save the template and return its id (needed immediately by generate). */
+  async function save(): Promise<string | null> {
+    if (!eventId) return null
     setSaving(true)
     setMessage(null)
     const supabase = createClient()
@@ -100,24 +107,40 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
       ? await supabase.from('templates').update(payload).eq('id', tpl.id).select('id').single()
       : await supabase.from('templates').insert(payload).select('id').single()
     setSaving(false)
-    if (error) return setMessage(error.message)
+    if (error) {
+      setMessage(error.message)
+      return null
+    }
     setTpl((t) => ({ ...t, id: data.id }))
-    setMessage('Template saved.')
+    return data.id
   }
 
   async function generateAll() {
     if (!eventId) return
     setGenerating(true)
     setMessage(null)
-    if (!tpl.id) await save()
+    // make sure the template is saved first — and use the id it returned,
+    // not the stale state value (that was why the event was never bound to
+    // the template, so emails had no ticket design)
+    let templateId: string | null = tpl.id ?? null
+    if (!templateId) {
+      templateId = await save()
+      if (!templateId) {
+        setGenerating(false)
+        return // save() already showed its error
+      }
+    }
     const res = await fetch('/api/tickets/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ event_id: eventId, template_id: tpl.id }),
+      body: JSON.stringify({ event_id: eventId, template_id: templateId }),
     })
     const json = (await res.json()) as { generated?: number; error?: string; errors?: string[] }
     setGenerating(false)
-    setMessage(json.error ? json.error : `Generated ${json.generated} tickets with unique QR tokens.`)
+    if (json.error) setMessage(json.error)
+    else if (json.errors?.length) setMessage(`Generated ${json.generated ?? 0} tickets, but some failed: ${json.errors.join('; ')}`)
+    else if (!json.generated) setMessage('No active registrations found for this event — add or import participants first.')
+    else setMessage(`Generated ${json.generated} tickets with unique QR tokens. Next: Email tickets → “Send to participants”.`)
     router.refresh()
   }
 
@@ -127,28 +150,41 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
       type,
       placeholder: type === 'qr' ? 'qr_code' : 'participant_name',
       x: 40, y: 200, w: type === 'qr' ? 180 : 300, h: type === 'qr' ? 180 : 32,
-      font_size: 16, color: '#111111', align: 'left', bold: false,
+      font_size: 16, color: '#111111', align: 'left', bold: false, italic: false, font_family: 'helvetica',
     }
     setTpl((t) => ({ ...t, fields: [...t.fields, f] }))
     setSelected(f.id)
   }
 
-  // ---- drag & drop positioning (mouse + touch) -----------------------------
-  const dragRef = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number; scale: { x: number; y: number }; moved: boolean } | null>(null)
+  // ---- drag to reposition + corner handle to resize (mouse + touch) --------
+  const dragRef = useRef<{
+    id: string
+    mode: 'move' | 'resize'
+    startX: number
+    startY: number
+    origX: number
+    origY: number
+    origW: number
+    origH: number
+    scale: { x: number; y: number }
+  } | null>(null)
 
   const onFieldPointerDown = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>, f: TemplateField) => {
       const canvas = e.currentTarget.parentElement
       if (!canvas) return
       const rect = canvas.getBoundingClientRect()
+      const mode = (e.target as HTMLElement).dataset?.resize === '1' ? 'resize' : 'move'
       dragRef.current = {
         id: f.id,
+        mode,
         startX: e.clientX,
         startY: e.clientY,
         origX: f.x,
         origY: f.y,
+        origW: f.w,
+        origH: f.h,
         scale: { x: tpl.width_px / rect.width, y: tpl.height_px / rect.height },
-        moved: false,
       }
       setSelected(f.id)
       e.currentTarget.setPointerCapture(e.pointerId)
@@ -162,9 +198,16 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
       if (!d) return
       const dx = (e.clientX - d.startX) * d.scale.x
       const dy = (e.clientY - d.startY) * d.scale.y
-      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) d.moved = true
       const snap = (v: number) => Math.max(0, Math.round(v / 5) * 5)
-      updateField(d.id, { x: snap(d.origX + dx), y: snap(d.origY + dy) })
+      if (d.mode === 'resize') {
+        // corner handle: grow/shrink width + height, never below 10px
+        updateField(d.id, {
+          w: Math.max(10, snap(d.origW + dx)),
+          h: Math.max(10, snap(d.origH + dy)),
+        })
+      } else {
+        updateField(d.id, { x: snap(d.origX + dx), y: snap(d.origY + dy) })
+      }
     },
     [updateField]
   )
@@ -180,10 +223,17 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
         description="Upload a ticket design as background, position fields, then generate personalized tickets with unique QR codes."
         actions={
           <>
-            <Button variant="secondary" onClick={save} disabled={saving}>
-              <Save className="h-4 w-4" aria-hidden /> Save template
+            <Button
+              variant="secondary"
+              onClick={async () => {
+                const id = await save()
+                if (id) setMessage('Template saved.')
+              }}
+              disabled={saving || !eventId}
+            >
+              <Save className="h-4 w-4" aria-hidden /> {saving ? 'Saving…' : 'Save template'}
             </Button>
-            <Button onClick={generateAll} disabled={generating}>
+            <Button onClick={generateAll} disabled={generating || !eventId}>
               <Wand2 className="h-4 w-4" aria-hidden /> {generating ? 'Generating…' : 'Generate all tickets'}
             </Button>
           </>
@@ -239,7 +289,7 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
                 onPointerMove={onFieldPointerMove}
                 onPointerUp={onFieldPointerUp}
                 onPointerCancel={onFieldPointerUp}
-                aria-label={`Field ${f.placeholder} — drag to reposition`}
+                aria-label={`Field ${f.placeholder} — drag to reposition, corner handle to resize`}
                 className="absolute cursor-move touch-none"
                 style={{
                   left: `${(f.x / tpl.width_px) * 100}%`,
@@ -258,6 +308,8 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
                       fontSize: `${(f.font_size / tpl.width_px) * 100}cqw`,
                       color: f.color,
                       fontWeight: f.bold ? 700 : 400,
+                      fontStyle: f.italic ? 'italic' : 'normal',
+                      fontFamily: FONT_CSS[f.font_family ?? 'helvetica'],
                       textAlign: f.align,
                       fontSizeAdjust: 'none',
                       containerType: 'inline-size',
@@ -266,12 +318,20 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
                     {`{{${f.placeholder}}}`}
                   </span>
                 )}
+                {selected === f.id ? (
+                  <span
+                    data-resize="1"
+                    role="presentation"
+                    className="absolute -bottom-1 -right-1 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border-2 border-white bg-[var(--primary)]"
+                    title="Drag to resize"
+                  />
+                ) : null}
               </button>
             ))}
           </div>
           <p className="mt-2 text-xs text-[var(--muted-foreground)]">
-            Preview at {tpl.width_px}×{tpl.height_px}px. <strong>Drag fields directly on the preview</strong> (mouse or
-            finger) to reposition them, or type exact X/Y values on the right.
+            Preview at {tpl.width_px}×{tpl.height_px}px. <strong>Drag any field to move it</strong> (mouse or finger) —
+            including the QR — and <strong>drag its corner handle to resize</strong>. Exact values are on the right.
           </p>
         </div>
 
@@ -303,16 +363,30 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
               </div>
               {sel.type === 'text' ? (
                 <>
-                  <Field label="Font size (px)" htmlFor="f-fs"><Input id="f-fs" type="number" value={sel.font_size} onChange={(e) => updateField(sel.id, { font_size: +e.target.value })} /></Field>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Font" htmlFor="f-ff">
+                      <Select id="f-ff" value={sel.font_family ?? 'helvetica'} onChange={(e) => updateField(sel.id, { font_family: e.target.value as 'helvetica' | 'times' | 'courier' })}>
+                        <option value="helvetica">Helvetica / Sans</option>
+                        <option value="times">Times / Serif</option>
+                        <option value="courier">Courier / Mono</option>
+                      </Select>
+                    </Field>
+                    <Field label="Size (px)" htmlFor="f-fs"><Input id="f-fs" type="number" value={sel.font_size} onChange={(e) => updateField(sel.id, { font_size: +e.target.value })} /></Field>
+                  </div>
                   <Field label="Text color" htmlFor="f-color"><Input id="f-color" type="color" value={sel.color} onChange={(e) => updateField(sel.id, { color: e.target.value })} /></Field>
                   <Field label="Align" htmlFor="f-align">
                     <Select id="f-align" value={sel.align} onChange={(e) => updateField(sel.id, { align: e.target.value as 'left' | 'center' | 'right' })}>
                       <option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
                     </Select>
                   </Field>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" checked={sel.bold} onChange={(e) => updateField(sel.id, { bold: e.target.checked })} /> Bold
-                  </label>
+                  <div className="flex gap-4">
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={sel.bold ?? false} onChange={(e) => updateField(sel.id, { bold: e.target.checked })} /> Bold
+                    </label>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={sel.italic ?? false} onChange={(e) => updateField(sel.id, { italic: e.target.checked })} /> Italic
+                    </label>
+                  </div>
                 </>
               ) : null}
               <Button variant="danger" size="sm" onClick={() => { setTpl((t) => ({ ...t, fields: t.fields.filter((f) => f.id !== sel.id) })); setSelected(null) }}>

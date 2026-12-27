@@ -63,5 +63,7 @@ export const templateFieldSchema = z.object({
   color: z.string().default('#111111'),
   align: z.enum(['left', 'center', 'right']).default('left'),
   bold: z.boolean().default(false),
+  italic: z.boolean().default(false),
+  font_family: z.enum(['helvetica', 'times', 'courier']).default('helvetica'),
 })
 export type TemplateField = z.infer<typeof templateFieldSchema>
