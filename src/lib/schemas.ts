@@ -53,7 +53,7 @@ export type EmailCompose = z.infer<typeof emailComposeSchema>
 
 export const templateFieldSchema = z.object({
   id: z.string(),
-  type: z.enum(['text', 'qr', 'photo']),
+  type: z.enum(['text', 'qr']),
   placeholder: z.string(),
   x: z.number(),
   y: z.number(),

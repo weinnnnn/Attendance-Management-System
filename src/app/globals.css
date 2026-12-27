@@ -120,16 +120,3 @@ body {
   .print-sheet { box-shadow: none !important; border: none !important; margin: 0 auto !important; }
   @page { margin: 12mm; }
 }
-
-/* Photo booth: slot settle animation + recording pulse */
-@keyframes booth-pop {
-  0% { transform: scale(0.94); }
-  60% { transform: scale(1.045); }
-  100% { transform: scale(1); }
-}
-.booth-pop { animation: booth-pop 0.35s ease-out; }
-@keyframes booth-rec {
-  0%, 100% { opacity: 0.3; }
-  50% { opacity: 1; }
-}
-.booth-rec { animation: booth-rec 0.9s infinite; }

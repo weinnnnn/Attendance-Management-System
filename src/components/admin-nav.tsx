@@ -60,7 +60,6 @@ export function EventNav({ eventId, slug, canManage }: { eventId: string; slug: 
           { href: `${base}/import`, label: 'Import' },
           { href: `${base}/tickets`, label: 'Tickets' },
           { href: `${base}/email`, label: 'Email' },
-          { href: `${base}/booth`, label: 'Photo booth' },
           { href: `${base}/volunteers`, label: 'Volunteers' },
           { href: `${base}/evaluation`, label: 'Evaluation' },
           { href: `${base}/documents`, label: 'Documents' },
