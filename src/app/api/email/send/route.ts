@@ -79,12 +79,15 @@ export async function POST(request: NextRequest) {
     to_email: (r.participants as unknown as { email: string }).email,
     status: 'queued' as const,
   }))
-  // insert in batches of 500 (duplicate-send protection: unique per job+registration)
+  // insert in batches of 500.
+  // Plain insert (not upsert): recipients come from one registrations query, so
+  // duplicates within a job are impossible — and an upsert would require a
+  // plain unique CONSTRAINT on (job_id, registration_id), which the table
+  // historically lacked ("no unique or exclusion constraint matching the ON
+  // CONFLICT specification"). Migration 0006 adds the constraint for defense
+  // in depth; inserts work with or without it.
   for (let i = 0; i < logs.length; i += 500) {
-    const { error: logErr } = await supabase.from('email_logs').upsert(logs.slice(i, i + 500), {
-      onConflict: 'job_id,registration_id',
-      ignoreDuplicates: false,
-    })
+    const { error: logErr } = await supabase.from('email_logs').insert(logs.slice(i, i + 500))
     if (logErr) return NextResponse.json({ error: logErr.message }, { status: 500 })
   }
 
