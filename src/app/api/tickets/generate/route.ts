@@ -39,36 +39,30 @@ export async function POST(request: NextRequest) {
     .eq('status', 'active')
     .is('deleted_at', null)
   if (!regs?.length) return NextResponse.json({ ok: true, generated: 0, skipped: 0, errors: [] })
+  const regIds = regs.map((r) => r.id)
 
   if (template_id) {
     await supabase.from('events').update({ ticket_template_id: template_id }).eq('id', event_id)
   }
 
   // --- idempotency: skip registrations that already hold a non-revoked ticket
-  const regIds = regs.map((r) => r.id)
+  // (inner join on the registration keeps the filter server-side — a plain
+  // `.in(list)` would exceed URL limits on events with 1000+ participants)
   const { data: existingTickets } = await supabase
     .from('tickets')
-    .select('registration_id')
-    .in('registration_id', regIds)
+    .select('registration_id, reg:event_registrations!inner(event_id)')
+    .eq('reg.event_id', event_id)
     .neq('status', 'revoked')
   const hasTicket = new Set((existingTickets ?? []).map((t) => t.registration_id))
   const todo = regIds.filter((id) => !hasTicket.has(id))
 
   // --- sequential numbering base: every ticket ever issued for this event
   // (any registration status, matching what the old RPC counted)
-  const { data: allRegs } = await supabase
-    .from('event_registrations')
-    .select('id')
-    .eq('event_id', event_id)
-  const allRegIds = (allRegs ?? []).map((r) => r.id)
-  let seq = 0
-  if (allRegIds.length) {
-    const { count } = await supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .in('registration_id', allRegIds)
-    seq = count ?? 0
-  }
+  const { count: seqCount } = await supabase
+    .from('tickets')
+    .select('reg:event_registrations!inner(event_id)', { count: 'exact', head: true })
+    .eq('reg.event_id', event_id)
+  let seq = seqCount ?? 0
 
   let generated = 0
   const errors: string[] = []
