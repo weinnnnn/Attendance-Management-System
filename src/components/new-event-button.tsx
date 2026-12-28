@@ -95,7 +95,10 @@ export function NewEventButton() {
       }
       lastError = error.message
       // only a taken slug is retryable — anything else (validation, auth) aborts
-      if (!(error.code === '23505' && error.message.includes('events_slug_key'))) break
+      const slugTaken =
+        (error.code === '23505' || /events_slug_key|duplicate key/i.test(error.message)) &&
+        /slug/i.test(error.message)
+      if (!slugTaken) break
     }
     setSaving(false)
     if (!data) return setErrors(lastError ?? 'Could not create the event')
