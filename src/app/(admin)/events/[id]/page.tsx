@@ -70,6 +70,7 @@ export default async function EventOverviewPage({ params }: { params: Promise<{ 
           <ul className="mt-3 space-y-2 text-sm">
             <li><Link className="text-[var(--primary)] underline-offset-4 hover:underline" href={`/events/${id}/import`}>Import registrations (CSV / Excel)</Link></li>
             <li><Link className="text-[var(--primary)] underline-offset-4 hover:underline" href={`/events/${id}/tickets`}>Ticket builder & generation</Link></li>
+            <li><Link className="text-[var(--primary)] underline-offset-4 hover:underline" href={`/events/${id}/booth`}>Photo booth — photos & boomerangs into templates</Link></li>
             <li><Link className="text-[var(--primary)] underline-offset-4 hover:underline" href={`/events/${id}/email`}>Compose & send tickets</Link></li>
             <li><Link className="text-[var(--primary)] underline-offset-4 hover:underline" href={`/events/${id}/attendance`}>Live attendance monitor</Link></li>
             <li><Link className="text-[var(--primary)] underline-offset-4 hover:underline" href={`/events/${id}/reports`}>Reports & exports</Link></li>
