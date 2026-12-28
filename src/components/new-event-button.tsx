@@ -15,11 +15,23 @@ function localInput(d: Date) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+/** URL-safe slug derived from an event name. */
+function slugify(name: string) {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/[\s-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+}
+
 export function NewEventButton() {
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<string | null>(null)
+  const [slugEdited, setSlugEdited] = useState(false)
   const [form, setForm] = useState(() => ({
     name: '',
     slug: '',
@@ -31,10 +43,19 @@ export function NewEventButton() {
     organizer: '',
   }))
 
+  // while the user has not typed a slug themselves, keep auto-deriving it
+  // from the event name — one less thing to get wrong, and no more
+  // "duplicate key value violates unique constraint events_slug_key" on
+  // events that share a name
+  function setName(name: string) {
+    setForm((f) => ({ ...f, name, slug: slugEdited ? f.slug : slugify(name) }))
+  }
+
   async function save() {
     setErrors(null)
     const parsed = eventSchema.safeParse({
       ...form,
+      slug: slugify(form.slug || form.name),
       status: 'upcoming',
       min_attendance_pct: 80,
       min_attendance_minutes: 0,
@@ -44,20 +65,42 @@ export function NewEventButton() {
       start_at: new Date(form.start_at).toISOString(),
       end_at: new Date(form.end_at).toISOString(),
     })
+    if (parsed.success && parsed.data.slug.length < 3) {
+      return setErrors('URL slug needs at least 3 characters (letters, numbers, dashes)')
+    }
     if (!parsed.success) return setErrors(parsed.error.issues.map((i) => i.message).join('; '))
     setSaving(true)
     const supabase = createClient()
     const {
       data: { user },
     } = await supabase.auth.getUser()
-    const { error, data } = await supabase
-      .from('events')
-      .insert({ ...parsed.data, created_by: user?.id })
-      .select('id')
-      .single()
+
+    // retry on slug collisions: /registration/<slug> must be unique, so when the
+    // chosen slug is taken we append a short suffix instead of failing
+    let attempt = 0
+    let data: { id: string } | null = null
+    let lastError: string | null = null
+    while (attempt < 5) {
+      attempt += 1
+      const slug =
+        attempt === 1 ? parsed.data.slug : `${parsed.data.slug.slice(0, 50)}-${Math.random().toString(36).slice(2, 6)}`
+      const { error, data: created } = await supabase
+        .from('events')
+        .insert({ ...parsed.data, slug, created_by: user?.id })
+        .select('id')
+        .single()
+      if (!error) {
+        data = created
+        break
+      }
+      lastError = error.message
+      // only a taken slug is retryable — anything else (validation, auth) aborts
+      if (!(error.code === '23505' && error.message.includes('events_slug_key'))) break
+    }
     setSaving(false)
-    if (error) return setErrors(error.message)
+    if (!data) return setErrors(lastError ?? 'Could not create the event')
     setOpen(false)
+    setSlugEdited(false)
     router.push(`/events/${data.id}`)
     router.refresh()
   }
@@ -73,13 +116,25 @@ export function NewEventButton() {
       <Dialog open={open} onClose={() => setOpen(false)} title="Create event" wide>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Event name" htmlFor="ev-name">
-            <Input id="ev-name" value={form.name} onChange={set('name')} required />
+            <Input id="ev-name" value={form.name} onChange={(e) => setName(e.target.value)} required />
           </Field>
           <Field label="Event code" htmlFor="ev-code" hint="Used in registration/ticket numbers, e.g. ITSO2026">
             <Input id="ev-code" value={form.code} onChange={set('code')} required />
           </Field>
-          <Field label="URL slug" htmlFor="ev-slug" hint="Scanning URL: /registration/<slug>">
-            <Input id="ev-slug" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })} required />
+          <Field
+            label="URL slug"
+            htmlFor="ev-slug"
+            hint={slugEdited ? 'Scanning URL: /registration/<slug>' : 'Auto-filled from the event name — edit if you want a custom one'}
+          >
+            <Input
+              id="ev-slug"
+              value={form.slug}
+              onChange={(e) => {
+                setSlugEdited(true)
+                setForm({ ...form, slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })
+              }}
+              required
+            />
           </Field>
           <Field label="Venue" htmlFor="ev-venue">
             <Input id="ev-venue" value={form.venue} onChange={set('venue')} required />

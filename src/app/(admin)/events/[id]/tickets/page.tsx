@@ -135,12 +135,13 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ event_id: eventId, template_id: templateId }),
     })
-    const json = (await res.json()) as { generated?: number; error?: string; errors?: string[] }
+    const json = (await res.json()) as { generated?: number; skipped?: number; error?: string; errors?: string[] }
     setGenerating(false)
+    const skippedNote = json.skipped ? ` (${json.skipped} already had tickets — kept as-is)` : ''
     if (json.error) setMessage(json.error)
     else if (json.errors?.length) setMessage(`Generated ${json.generated ?? 0} tickets, but some failed: ${json.errors.join('; ')}`)
-    else if (!json.generated) setMessage('No active registrations found for this event — add or import participants first.')
-    else setMessage(`Generated ${json.generated} tickets with unique QR tokens. Next: Email tickets → “Send to participants”.`)
+    else if (!json.generated && !json.skipped) setMessage('No active registrations found for this event — add or import participants first.')
+    else setMessage(`Generated ${json.generated} new tickets with unique QR tokens${skippedNote}. Next: Email tickets → “Send to participants”.`)
     router.refresh()
   }
 
