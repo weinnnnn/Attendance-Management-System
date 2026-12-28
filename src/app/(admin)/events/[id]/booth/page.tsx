@@ -17,6 +17,13 @@ import {
   coverFit,
   frameDelayMs,
 } from '@/lib/booth'
+import {
+  addLocalShot,
+  loadLocalShots,
+  loadLocalTemplates,
+  mergeShots,
+  upsertLocalTemplate,
+} from '@/lib/booth-storage'
 
 interface BoothTemplate {
   id?: string
@@ -114,6 +121,8 @@ export default function BoothPage({ params }: { params: Promise<{ id: string }> 
   const [savingSet, setSavingSet] = useState(false)
   const [sessionMsg, setSessionMsg] = useState<string | null>(null)
   const [shots, setShots] = useState<ShotRow[]>([])
+  /** null = still probing; false = migration 0004 not applied yet (local-first mode) */
+  const [dbBooth, setDbBooth] = useState<boolean | null>(null)
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const cameraBoxRef = useRef<HTMLDivElement | null>(null)
@@ -123,7 +132,7 @@ export default function BoothPage({ params }: { params: Promise<{ id: string }> 
   const photoSlots = useMemo(() => tpl.fields.filter((f) => f.type === 'photo'), [tpl.fields])
   const filledCount = photoSlots.filter((f) => slotContent[f.id]).length
 
-  // ---- load event + saved booth templates --------------------------------
+  // ---- load event + probe booth DB support + saved templates ---------------
   useEffect(() => {
     params.then(async (p) => {
       setEventId(p.id)
@@ -140,24 +149,49 @@ export default function BoothPage({ params }: { params: Promise<{ id: string }> 
           event_venue: event.venue ?? '',
         })
       }
-      const { data: tpls } = await supabase
-        .from('templates')
-        .select('*')
-        .eq('kind', 'booth')
-        .or(`event_id.eq.${p.id},event_id.is.null`)
-        .is('deleted_at', null)
-        .order('updated_at', { ascending: false })
-      if (tpls?.length) {
-        setSavedTemplates(tpls as unknown as BoothTemplate[])
-        setTpl({ ...(tpls[0] as unknown as BoothTemplate) })
+
+      // Probe the booth DB objects (enum value + table). Any error (enum
+      // missing / table missing / no access) → keep working local-first.
+      const [tplProbe, shotsProbe] = await Promise.all([
+        supabase.from('templates').select('id', { head: true, count: 'exact' }).eq('kind', 'booth').limit(1),
+        supabase.from('booth_shots').select('id', { head: true, count: 'exact' }).limit(1),
+      ])
+      const dbOk = !tplProbe.error && !shotsProbe.error
+      setDbBooth(dbOk)
+
+      if (dbOk) {
+        const { data: tpls } = await supabase
+          .from('templates')
+          .select('*')
+          .eq('kind', 'booth')
+          .or(`event_id.eq.${p.id},event_id.is.null`)
+          .is('deleted_at', null)
+          .order('updated_at', { ascending: false })
+        if (tpls?.length) {
+          setSavedTemplates(tpls as unknown as BoothTemplate[])
+          setTpl({ ...(tpls[0] as unknown as BoothTemplate) })
+        }
+      } else {
+        const local = loadLocalTemplates(p.id)
+        if (local.length) {
+          setSavedTemplates(local as unknown as BoothTemplate[])
+          setTpl({ ...(local[0] as unknown as BoothTemplate) })
+        }
       }
-      const { data: shotRows } = await supabase
-        .from('booth_shots')
-        .select('id, kind, frames, public_url, created_at')
-        .eq('event_id', p.id)
-        .order('created_at', { ascending: false })
-        .limit(24)
-      if (shotRows) setShots(shotRows as unknown as ShotRow[])
+
+      // Gallery: merge DB rows (if the table is usable) with this device's rows.
+      const localShots = loadLocalShots(p.id)
+      if (dbOk) {
+        const { data: shotRows } = await supabase
+          .from('booth_shots')
+          .select('id, kind, frames, public_url, created_at')
+          .eq('event_id', p.id)
+          .order('created_at', { ascending: false })
+          .limit(24)
+        setShots(mergeShots((shotRows ?? []) as unknown as ShotRow[], localShots as unknown as ShotRow[]))
+      } else {
+        setShots(localShots as unknown as ShotRow[])
+      }
     })
   }, [params])
 
@@ -223,11 +257,18 @@ export default function BoothPage({ params }: { params: Promise<{ id: string }> 
     setMessage(null)
   }
 
-  /** Save the booth template and return its id. */
+  /** Save the booth template and return its id (DB when available, else this device). */
   async function save(): Promise<string | null> {
     if (!eventId) return null
     setSaving(true)
     setMessage(null)
+    if (!dbBooth) {
+      const stored = upsertLocalTemplate(eventId, tpl as unknown as Parameters<typeof upsertLocalTemplate>[1])
+      setTpl((t) => ({ ...t, id: stored.id }))
+      setSavedTemplates((list) => [stored as unknown as BoothTemplate, ...list.filter((x) => x.id !== stored.id)])
+      setSaving(false)
+      return stored.id ?? null
+    }
     const supabase = createClient()
     const payload = { ...tpl, event_id: eventId }
     const { data, error } = tpl.id
@@ -463,24 +504,48 @@ export default function BoothPage({ params }: { params: Promise<{ id: string }> 
       const ext = hasBoomerang ? 'gif' : 'png'
       const path = `sets/${eventId}/${crypto.randomUUID()}.${ext}`
       const supabase = createClient()
-      const { error: upErr } = await supabase.storage.from('booth').upload(path, blob, { contentType: hasBoomerang ? 'image/gif' : 'image/png' })
-      if (upErr) throw upErr
-      const { data: urlData } = supabase.storage.from('booth').getPublicUrl(path)
-      const { data: row, error: dbErr } = await supabase
-        .from('booth_shots')
-        .insert({
-          event_id: eventId,
-          kind: hasBoomerang ? 'boomerang' : 'photo',
-          frames: hasBoomerang ? buildBoomerangSequence(new Array(BOOMERANG_FRAMES)).length : 1,
-          storage_path: path,
-          public_url: urlData.publicUrl,
-          width_px: tpl.width_px,
-          height_px: tpl.height_px,
-        })
-        .select('id, kind, frames, public_url, created_at')
-        .single()
-      if (dbErr) throw dbErr
-      setShots((s) => [row as unknown as ShotRow, ...s])
+
+      // Preferred: the booth bucket (migration 0004). Fallback: the
+      // 'templates' bucket from migration 0001 whose public-read/admin-write
+      // policies already cover a 'booth-sets/' prefix.
+      let bucket = 'booth'
+      let finalPath = path
+      let uploadErr = (await supabase.storage.from('booth').upload(path, blob, { contentType: hasBoomerang ? 'image/gif' : 'image/png' })).error
+      if (uploadErr) {
+        bucket = 'templates'
+        finalPath = `booth-sets/${path}`
+        uploadErr = (await supabase.storage.from('templates').upload(finalPath, blob, { contentType: hasBoomerang ? 'image/gif' : 'image/png' })).error
+      }
+      if (uploadErr) throw uploadErr
+      const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(finalPath)
+
+      // Record the set: DB row when the table exists (best-effort), always
+      // on this device so the gallery survives reloads.
+      let row: ShotRow = {
+        id: crypto.randomUUID(),
+        kind: hasBoomerang ? 'boomerang' : 'photo',
+        frames: hasBoomerang ? buildBoomerangSequence(new Array(BOOMERANG_FRAMES)).length : 1,
+        public_url: urlData.publicUrl,
+        created_at: new Date().toISOString(),
+      }
+      if (dbBooth) {
+        const { data: dbRow, error: dbErr } = await supabase
+          .from('booth_shots')
+          .insert({
+            event_id: eventId,
+            kind: hasBoomerang ? 'boomerang' : 'photo',
+            frames: row.frames,
+            storage_path: finalPath,
+            public_url: urlData.publicUrl,
+            width_px: tpl.width_px,
+            height_px: tpl.height_px,
+          })
+          .select('id, kind, frames, public_url, created_at')
+          .single()
+        if (!dbErr && dbRow) row = dbRow as unknown as ShotRow
+      }
+      addLocalShot(eventId, row)
+      setShots((s) => [row, ...s])
       setSessionMsg('Set saved! Tap “New set” for the next one.')
     } catch (e) {
       setSessionMsg(`Could not save this set: ${(e as Error).message}`)
@@ -555,6 +620,13 @@ export default function BoothPage({ params }: { params: Promise<{ id: string }> 
               Photo slots fill left-to-right as you capture. Text supports literal captions or tokens like{' '}
               <code>{'{{event_name}}'}</code>, <code>{'{{event_date}}'}</code>, <code>{'{{event_venue}}'}</code>.
             </p>
+            {dbBooth === false ? (
+              <p role="status" className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--muted))] p-2 text-xs">
+                Booth database storage is not set up yet, so templates and the saved gallery live on this device.
+                Outputs still upload and share normally. To store booth data server-side, run{' '}
+                <code>supabase/migrations/0004_booth.sql</code> in the Supabase SQL editor (safe to re-run).
+              </p>
+            ) : null}
           </div>
 
           <div className="grid gap-4 lg:grid-cols-[1fr_300px]">
