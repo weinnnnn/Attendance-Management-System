@@ -22,7 +22,7 @@ interface UserRow {
 export default function UsersPage() {
   const [rows, setRows] = useState<UserRow[]>([])
   const [open, setOpen] = useState(false)
-  const [form, setForm] = useState({ email: '', full_name: '', role: 'system_admin' as 'system_admin' })
+  const [form, setForm] = useState({ email: '', full_name: '', role: 'system_admin' as const })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<{
@@ -32,7 +32,7 @@ export default function UsersPage() {
     message?: string
     existing?: boolean
   } | null>(null)
-  const [message, setMessage] = useState<string | null>(null)
+  const [message] = useState<string | null>(null)
   const [resetTarget, setResetTarget] = useState<UserRow | null>(null)
 
   async function resetFor(row: UserRow) {
@@ -168,7 +168,7 @@ export default function UsersPage() {
             ) : result.email_sent ? (
               <p className="text-[var(--success)]">
                 {resetTarget ? 'Password reset — ' : 'Account created — '}
-                the credentials were emailed to <strong>{resetTarget?.email ?? form.email}</strong>. They'll be asked
+                the credentials were emailed to <strong>{resetTarget?.email ?? form.email}</strong>. They&apos;ll be asked
                 to set their own password on first login.
               </p>
             ) : (

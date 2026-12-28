@@ -61,7 +61,7 @@ export function AddParticipantButton({ eventId }: { eventId: string }) {
       participantId = created.id
     }
     // registration for this event (number generated atomically by RPC)
-    const { data: regId, error: rErr } = await supabase.rpc('create_registration', {
+    const { error: rErr } = await supabase.rpc('create_registration', {
       p_event: eventId,
       p_participant: participantId,
     })

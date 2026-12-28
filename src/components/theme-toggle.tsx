@@ -1,21 +1,30 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import { Moon, Sun } from 'lucide-react'
 
+function subscribe(onChange: () => void) {
+  const observer = new MutationObserver(onChange)
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+  return () => observer.disconnect()
+}
+
 export function ThemeToggle() {
-  const [dark, setDark] = useState(false)
+  // The DOM class on <html> is the single source of truth — subscribe to it
+  // instead of mirroring it into local state (no hydration flash, no stale copy).
+  const dark = useSyncExternalStore(
+    subscribe,
+    () => document.documentElement.classList.contains('dark'),
+    () => false
+  )
 
-  useEffect(() => {
-    setDark(document.documentElement.classList.contains('dark'))
-  }, [])
-
-  function toggle() {
-    const next = !dark
-    setDark(next)
+  const toggle = useCallback(() => {
+    const next = !document.documentElement.classList.contains('dark')
     document.documentElement.classList.toggle('dark', next)
-    localStorage.setItem('theme', next ? 'dark' : 'light')
-  }
+    try {
+      localStorage.setItem('theme', next ? 'dark' : 'light')
+    } catch { /* private mode — class still applies for this session */ }
+  }, [])
 
   return (
     <button

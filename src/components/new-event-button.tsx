@@ -7,7 +7,7 @@ import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field } from '@/components/ui/primitives'
-import { Input, Textarea, Select } from '@/components/ui/form'
+import { Input, Textarea } from '@/components/ui/form'
 import { eventSchema } from '@/lib/schemas'
 
 function localInput(d: Date) {
@@ -20,7 +20,7 @@ export function NewEventButton() {
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<string | null>(null)
-  const [form, setForm] = useState({
+  const [form, setForm] = useState(() => ({
     name: '',
     slug: '',
     code: '',
@@ -29,7 +29,7 @@ export function NewEventButton() {
     end_at: localInput(new Date(Date.now() + 7 * 86400e3 + 8 * 3600e3)),
     venue: '',
     organizer: '',
-  })
+  }))
 
   async function save() {
     setErrors(null)

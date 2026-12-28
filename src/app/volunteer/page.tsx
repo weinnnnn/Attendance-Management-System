@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ScanLine } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
@@ -18,6 +19,7 @@ interface AssignedEvent {
 
 /** Volunteer home: lists assigned events with their scanning URLs + registers the PWA service worker. */
 export default function VolunteerHome() {
+  const router = useRouter()
   const [rows, setRows] = useState<AssignedEvent[]>([])
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -33,7 +35,7 @@ export default function VolunteerHome() {
         data: { user },
       } = await supabase.auth.getUser()
       if (!user) {
-        window.location.href = '/login'
+        router.push('/login')
         return
       }
       const { data, error } = await supabase
@@ -45,7 +47,7 @@ export default function VolunteerHome() {
       setRows((data ?? []) as unknown as AssignedEvent[])
       setLoading(false)
     })()
-  }, [])
+  }, [router])
 
   return (
     <main className="mx-auto w-full max-w-lg p-4">

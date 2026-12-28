@@ -36,7 +36,7 @@ export async function POST(request: NextRequest) {
   let generated = 0
   const errors: string[] = []
   for (const reg of regs ?? []) {
-    const { data, error } = await supabase.rpc('create_ticket', { p_registration: reg.id })
+    const { error } = await supabase.rpc('create_ticket', { p_registration: reg.id })
     if (error) errors.push(`${reg.id}: ${error.message}`)
     else generated += 1
   }

@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { createServerSupabase } from '@/lib/supabase/server'
 import { requireAdmin } from '@/lib/rbac'
-import { StatCard, Badge, PageHeader } from '@/components/ui/primitives'
+import { StatCard, PageHeader } from '@/components/ui/primitives'
 import { fmtDateTime, fmtDate } from '@/lib/utils'
 
 export const dynamic = 'force-dynamic'

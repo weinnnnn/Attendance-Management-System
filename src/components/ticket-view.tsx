@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Printer } from 'lucide-react'
 
 export function TicketView({
@@ -25,25 +25,26 @@ export function TicketView({
   qrToken: string | null
 }) {
   const [qr, setQr] = useState<string | null>(null)
-  const [dateStr, setDateStr] = useState('')
+  const dateStr = useMemo(
+    () =>
+      eventDate
+        ? new Intl.DateTimeFormat('en-PH', {
+            timeZone: timezone,
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+          }).format(new Date(eventDate))
+        : '',
+    [eventDate, timezone]
+  )
 
   useEffect(() => {
     if (qrToken) {
       import('qrcode').then((QR) => QR.default.toDataURL(qrToken, { width: 420, margin: 1 }).then(setQr))
     }
-    if (eventDate) {
-      setDateStr(
-        new Intl.DateTimeFormat('en-PH', {
-          timeZone: timezone,
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric',
-          hour: 'numeric',
-          minute: '2-digit',
-        }).format(new Date(eventDate))
-      )
-    }
-  }, [qrToken, eventDate, timezone])
+  }, [qrToken])
 
   return (
     <main className="flex min-h-dvh items-center justify-center p-4">

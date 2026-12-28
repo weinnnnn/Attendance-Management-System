@@ -91,7 +91,7 @@ export default function DocumentsPage({ params }: { params: Promise<{ id: string
     let generated = 0
     const errors: string[] = []
     for (const id of toIssue) {
-      const { data, error } = await supabase.rpc('generate_document', {
+      const { error } = await supabase.rpc('generate_document', {
         p_registration: id,
         p_force: scope === 'force',
       })

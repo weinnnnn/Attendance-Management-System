@@ -89,7 +89,7 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
 
     const supabase = createClient()
     // recipients: registrations with tickets; optionally only those never emailed
-    let query = supabase
+    const query = supabase
       .from('event_registrations')
       .select('id, participants!inner(email), tickets(status)')
       .eq('event_id', eventId)

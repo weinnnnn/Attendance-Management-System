@@ -4,12 +4,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   Camera, CameraOff, Flashlight, FlashlightOff, Wifi, WifiOff,
-  RefreshCw, Search, CheckCircle2, XCircle, Clock, AlertTriangle, History,
+  Search, CheckCircle2, XCircle, Clock, AlertTriangle, History,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/form'
 import { Badge } from '@/components/ui/primitives'
-import { createClient } from '@/lib/supabase/client'
 import {
   createIndexedDbStore, newTxId, getDeviceId,
   type QueuedScan, type QueueStore,
@@ -80,7 +79,9 @@ export function ScannerApp({
       const states: Record<string, string> = {}
       for (const r of roster) states[r.registration_id] = r.current_state
       localStorage.setItem(STATE_KEY, JSON.stringify(states))
-      setStats({ timedIn: Object.values(states).filter((s) => s === 'timed_in').length, total: roster.length })
+      queueMicrotask(() =>
+        setStats({ timedIn: Object.values(states).filter((s) => s === 'timed_in').length, total: roster.length })
+      )
     } catch { /* storage full — offline validation degrades gracefully */ }
     queueRef.current.all().then((all) => {
       setHistory(all.slice(-30).reverse())
