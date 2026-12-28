@@ -154,11 +154,24 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
   }
 
   async function triggerWorker(): Promise<string | null> {
-    const res = await fetch('/api/email/process', { method: 'POST' })
-    const json = (await res.json()) as { sent?: number; failed?: number; remaining?: number; error?: string }
-    if (res.status === 401) return 'Worker could not start (authorization). Emails will send on the daily schedule — try "Run worker now" again.'
-    if (json.error) return `Worker error: ${json.error}`
-    return `Worker: ${json.sent ?? 0} sent, ${json.failed ?? 0} failed, ${json.remaining ?? 0} still queued.`
+    // the worker drains up to ~500 emails per run; keep calling until the
+    // queue is empty so "Send to participants" really sends to everyone now
+    let sent = 0
+    let failed = 0
+    let remaining = 0
+    for (let i = 0; i < 8; i++) {
+      const res = await fetch('/api/email/process', { method: 'POST' })
+      if (res.status === 401) return 'Worker could not start (authorization). Emails will send on the daily schedule — try "Run worker now" again.'
+      const json = (await res.json()) as { sent?: number; failed?: number; remaining?: number; error?: string }
+      if (json.error) return `Worker error: ${json.error}`
+      sent += json.sent ?? 0
+      failed += json.failed ?? 0
+      remaining = json.remaining ?? 0
+      if (!remaining) break
+    }
+    return remaining
+      ? `Worker: ${sent} sent, ${failed} failed, ${remaining} still queued — click "Run worker now" to continue.`
+      : `Worker: ${sent} sent, ${failed} failed. Queue is empty.`
   }
 
   async function runWorkerNow() {
