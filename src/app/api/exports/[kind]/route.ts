@@ -14,13 +14,96 @@ function toCsv(headers: string[], rows: (string | number | null)[][]): string {
   return [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\r\n')
 }
 
-/** Report exports (CSV / XLSX). RLS scopes every query to permitted events. */
+/** Clean string for PDF cell rendering (pdf-lib standard fonts are WinAnsi). */
+function pdfSafe(v: string | number | null): string {
+  return String(v ?? '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/[^\x20-\x7E]/g, '?')
+}
+
+/** Simple landscape table PDF via pdf-lib — report exports stay dependency-light. */
+async function toPdf(title: string, subtitle: string, headers: string[], rows: (string | number | null)[][]): Promise<Uint8Array> {
+  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib')
+  const pdf = await PDFDocument.create()
+  const font = await pdf.embedFont(StandardFonts.Helvetica)
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold)
+
+  const pageW = 842 // A4 landscape (points)
+  const pageH = 595
+  const margin = 32
+  const fontSize = 8.5
+  const headerH = 14
+  const rowH = 14
+
+  const tableW = pageW - margin * 2
+  // column widths: even split, widened for long-header columns
+  const weights = headers.map((h) => Math.min(3, Math.max(0.7, pdfSafe(h).length / 12)))
+  const weightSum = weights.reduce((a, b) => a + b, 0)
+  const colW = weights.map((w) => Math.max(50, (w / weightSum) * tableW))
+
+  let page = pdf.addPage([pageW, pageH])
+  let y = pageH - margin
+
+  // title block
+  page.drawText(pdfSafe(title), { x: margin, y, size: 14, font: bold, color: rgb(0.07, 0.24, 0.17) })
+  y -= 16
+  page.drawText(pdfSafe(subtitle), { x: margin, y, size: 8.5, font, color: rgb(0.4, 0.45, 0.5) })
+  y -= 18
+
+  const drawTableHead = () => {
+    let x = margin
+    page.drawRectangle({ x: margin, y: y - 2, width: tableW, height: headerH, color: rgb(0.93, 0.96, 0.95) })
+    headers.forEach((h, i) => {
+      const t = pdfSafe(h).slice(0, 24)
+      const w = font.widthOfTextAtSize(t, fontSize)
+      page.drawText(t, { x: Math.min(x + 3, margin + tableW - w - 3), y: y + 2, size: fontSize, font: bold, color: rgb(0.1, 0.15, 0.2) })
+      x += colW[i]
+    })
+    y -= headerH + 2
+  }
+
+  drawTableHead()
+  for (const row of rows) {
+    if (y < margin + rowH + 14) {
+      // footer + new page
+      const pages = pdf.getPages()
+      const last = pages[pages.length - 1]
+      last.drawText('QRTAMS — generated report', { x: margin, y: margin - 10, size: 7, font, color: rgb(0.6, 0.65, 0.7) })
+      page = pdf.addPage([pageW, pageH])
+      y = pageH - margin
+      drawTableHead()
+    }
+    let x = margin
+    row.forEach((cell, i) => {
+      const raw = pdfSafe(cell).slice(0, Math.floor(colW[i] / (fontSize * 0.5)))
+      page.drawText(raw, { x: x + 3, y, size: fontSize, font, color: rgb(0.15, 0.2, 0.25) })
+      x += colW[i]
+    })
+    y -= rowH
+  }
+  {
+    const pages = pdf.getPages()
+    const last = pages[pages.length - 1]
+    last.drawText('QRTAMS — generated report', { x: margin, y: margin - 10, size: 7, font, color: rgb(0.6, 0.65, 0.7) })
+  }
+
+  return pdf.save()
+}
+
+/**
+ * Report exports (CSV / XLSX / PDF). RLS scopes every query to permitted events.
+ * Filters: from/to (ISO dates) on attendance, participant name search on
+ * participants/attendance, qualification status on evaluations.
+ */
 export async function GET(
   request: NextRequest,
   ctx: { params: Promise<{ kind: string }> }
 ) {
   const user = await getSessionUser()
-  if (!user || !isAdminRole(user.role)) {
+  if (!user || ! isAdminRole(user.role)) {
     return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
   }
   const { kind } = await ctx.params
@@ -30,6 +113,10 @@ export async function GET(
   const url = new URL(request.url)
   const eventId = url.searchParams.get('event_id')
   const format = url.searchParams.get('format') ?? 'csv'
+  const from = url.searchParams.get('from')
+  const to = url.searchParams.get('to')
+  const participant = url.searchParams.get('participant')
+  const status = url.searchParams.get('status')
   if (!eventId) return NextResponse.json({ error: 'event_id required' }, { status: 400 })
 
   const supabase = await createServerSupabase()
@@ -39,54 +126,96 @@ export async function GET(
 
   let headers: string[] = []
   let rows: (string | number | null)[][] = []
+  let title = ''
+  let filtersNote = ''
+
+  if (from) filtersNote += `from ${from} `
+  if (to) filtersNote += `to ${to} `
+  if (participant) filtersNote += `participant "${participant}" `
+  if (status) filtersNote += `status ${status} `
 
   if (kind === 'participants') {
-    const { data } = await supabase
+    let q = supabase
       .from('event_registrations')
       .select('registration_number, status, current_state, accumulated_minutes, created_at, participants(full_name, email, phone, organization, course_position)')
       .eq('event_id', eventId)
       .is('deleted_at', null)
       .order('seq')
+    if (participant) q = q.ilike('participants.full_name', `%${participant}%`)
+    const { data } = await q
+    title = 'Participants'
     headers = ['Registration No.', 'Name', 'Email', 'Phone', 'Organization', 'Course/Position', 'Status', 'State', 'Accumulated Minutes', 'Registered At']
     rows = (data ?? []).map((r) => {
       const p = r.participants as unknown as Record<string, string | null>
       return [r.registration_number, p.full_name, p.email, p.phone, p.organization, p.course_position, r.status, r.current_state, r.accumulated_minutes, r.created_at]
     })
   } else if (kind === 'attendance') {
-    const { data } = await supabase
+    let q = supabase
       .from('attendance_sessions')
       .select('session_number, time_in, time_out, duration_minutes, event_registrations(registration_number, participants(full_name))')
       .eq('event_id', eventId)
       .order('time_in')
+    if (from) q = q.gte('time_in', new Date(`${from}T00:00:00`).toISOString())
+    if (to) q = q.lte('time_in', new Date(`${to}T23:59:59`).toISOString())
+    if (participant) q = q.ilike('event_registrations.participants.full_name', `%${participant}%`)
+    const { data } = await q
+    title = 'Attendance sessions'
     headers = ['Registration No.', 'Participant', 'Session', 'Time In', 'Time Out', 'Duration Minutes']
     rows = (data ?? []).map((s) => {
       const r = s.event_registrations as unknown as { registration_number: string; participants: { full_name: string } | null }
       return [r.registration_number, r.participants?.full_name, s.session_number, s.time_in, s.time_out ?? 'OPEN', s.duration_minutes ?? '']
     })
   } else if (kind === 'evaluations') {
-    const { data } = await supabase
+    let q = supabase
       .from('attendance_evaluations')
       .select('status, attendance_minutes, expected_minutes, attendance_pct, reason, overridden, event_registrations(registration_number, participants(full_name))')
       .eq('event_id', eventId)
+    if (status) q = q.eq('status', status)
+    if (participant) q = q.ilike('event_registrations.participants.full_name', `%${participant}%`)
+    const { data } = await q
+    title = 'Qualification results'
     headers = ['Registration No.', 'Participant', 'Status', 'Attendance Minutes', 'Expected Minutes', 'Percent', 'Overridden', 'Reason']
     rows = (data ?? []).map((e) => {
       const r = e.event_registrations as unknown as { registration_number: string; participants: { full_name: string } | null }
       return [r.registration_number, r.participants?.full_name, e.status, e.attendance_minutes, e.expected_minutes, e.attendance_pct, e.overridden ? 'yes' : 'no', e.reason]
     })
   } else {
-    const { data } = await supabase
-      .from('attendance_logs')
-      .select('scan_type, source, sync_status, volunteers(label), devices(device_uuid)')
-      .eq('event_id', eventId)
-    headers = ['Volunteer', 'Device', 'Scan Type', 'Source', 'Sync Status', 'Count']
-    const agg = new Map<string, number>()
-    for (const l of data ?? []) {
-      const v = (l.volunteers as unknown as { label: string } | null)?.label ?? '—'
-      const d = (l.devices as unknown as { device_uuid: string } | null)?.device_uuid?.slice(0, 8) ?? '—'
-      const key = `${v}|${d}|${l.scan_type}|${l.source}|${l.sync_status}`
-      agg.set(key, (agg.get(key) ?? 0) + 1)
-    }
-    rows = [...agg.entries()].map(([key, count]) => key.split('|').concat(String(count)))
+    // ---- volunteers: per-volunteer activity (counts are operational context,
+    // not a performance score — the note travels with the report)
+    const [{ data: evs }, { data: logs }] = await Promise.all([
+      supabase
+        .from('event_volunteers')
+        .select('volunteers(id, label, status), can_scan, can_correct, status')
+        .eq('event_id', eventId),
+      supabase
+        .from('attendance_logs')
+        .select('volunteer_id, scan_type, sync_status, scanned_at')
+        .eq('event_id', eventId),
+    ])
+    const logList = logs ?? []
+    title = 'Volunteer activity'
+    headers = ['Volunteer', 'Access Status', 'Scans', 'Time-ins', 'Time-outs', 'Conflicts', 'Last Activity', 'Scan Perm', 'Correct Perm']
+    rows = (evs ?? []).flatMap((ev) => {
+      const v = ev.volunteers as unknown as { id: string; label: string; status: string } | null
+      if (!v) return []
+      const mine = logList.filter((l) => l.volunteer_id === v.id)
+      const last = mine
+        .map((l) => l.scanned_at as string)
+        .filter(Boolean)
+        .sort()
+        .pop()
+      return [[
+        v.label,
+        v.status,
+        mine.length,
+        mine.filter((l) => l.scan_type === 'time_in').length,
+        mine.filter((l) => l.scan_type === 'time_out').length,
+        mine.filter((l) => l.sync_status === 'conflict').length,
+        last ?? '',
+        ev.can_scan ? 'yes' : 'no',
+        ev.can_correct ? 'yes' : 'no',
+      ] as (string | number | null)[]]
+    })
   }
 
   const stamp = new Date().toISOString().slice(0, 10)
@@ -102,6 +231,21 @@ export async function GET(
       headers: {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${base}.xlsx"`,
+      },
+    })
+  }
+
+  if (format === 'pdf') {
+    const bytes = await toPdf(
+      `${title} — ${event.name}`,
+      `${filtersNote.trim() || 'all records'} · generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+      headers,
+      rows
+    )
+    return new NextResponse(new Uint8Array(bytes), {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${base}.pdf"`,
       },
     })
   }

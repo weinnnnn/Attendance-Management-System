@@ -72,6 +72,11 @@ export function ScannerApp({
 
   // ---------------------------------------------------------------- storage --
   useEffect(() => {
+    // register the offline app shell from the scanner page itself — volunteers
+    // often deep-link straight to /registration/<slug>, bypassing /volunteer
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => undefined)
+    }
     queueRef.current = createIndexedDbStore()
     // cache roster for offline validation (minimum data: token, name, reg no, state)
     try {
