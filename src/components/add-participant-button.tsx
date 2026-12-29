@@ -8,9 +8,11 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field } from '@/components/ui/primitives'
 import { Input } from '@/components/ui/form'
+import { useToast } from '@/components/ui/toast'
 
 export function AddParticipantButton({ eventId }: { eventId: string }) {
   const router = useRouter()
+  const toast = useToast()
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -74,6 +76,7 @@ export function AddParticipantButton({ eventId }: { eventId: string }) {
     }
     setSaving(false)
     setAdded({ hasEmail: Boolean(form.email.trim()) })
+    toast.success('Participant added', `${form.full_name.trim()} is now registered for this event.`)
     router.refresh()
   }
 

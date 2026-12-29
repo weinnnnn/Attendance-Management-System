@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { PageHeader, Field, Badge } from '@/components/ui/primitives'
 import { Input, Textarea, Select } from '@/components/ui/form'
 import { Dialog } from '@/components/ui/dialog'
+import { useToast } from '@/components/ui/toast'
 import { emailComposeSchema } from '@/lib/schemas'
 import { fmtDateTime } from '@/lib/utils'
 
@@ -23,6 +24,7 @@ interface JobRow {
 
 export default function EmailPage({ params }: { params: Promise<{ id: string }> }) {
   const router = useRouter()
+  const toast = useToast()
   const [eventId, setEventId] = useState<string | null>(null)
   const [form, setForm] = useState({
     from_name: 'Events Team',
@@ -125,11 +127,18 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
     })
     const json = (await res.json()) as { queued?: number; error?: string }
     setSending(false)
-    if (!res.ok) return setError(json.error ?? 'Failed to create email job')
+    if (!res.ok) {
+      toast.error('Failed to create email job', json.error ?? 'Please try again.')
+      return setError(json.error ?? 'Failed to create email job')
+    }
     // start sending immediately — don't wait for the daily cron
     const workerMsg = await triggerWorker()
     setResult(
       `Queued ${json.queued} personalized emails. ${workerMsg ?? ''}`.trim()
+    )
+    toast.success(
+      `${json.queued ?? 0} emails queued`,
+      workerMsg ? workerMsg.replace(/^Worker: /, '') : 'Sending started immediately.'
     )
     const supabase2 = createClient()
     const { data: jobRows } = await supabase2

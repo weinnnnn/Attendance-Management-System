@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button'
 import { PageHeader, Field } from '@/components/ui/primitives'
 import { Input, Select } from '@/components/ui/form'
 import { Dialog } from '@/components/ui/dialog'
+import { useToast } from '@/components/ui/toast'
 import type { TemplateField } from '@/lib/schemas'
 
 interface Template {
@@ -80,6 +81,7 @@ function snapTo(v: number, step: number) {
 
 export default function TicketsPage({ params }: { params: Promise<{ id: string }> }) {
   const router = useRouter()
+  const toast = useToast()
   const [eventId, setEventId] = useState<string | null>(null)
   const [tpl, setTpl] = useState<Template>({
     kind: 'ticket',
@@ -410,10 +412,21 @@ export default function TicketsPage({ params }: { params: Promise<{ id: string }
     const json = (await res.json()) as { generated?: number; skipped?: number; error?: string; errors?: string[] }
     setGenerating(false)
     const skippedNote = json.skipped ? ` (${json.skipped} already had tickets — kept as-is)` : ''
-    if (json.error) setMessage(json.error)
-    else if (json.errors?.length) setMessage(`Generated ${json.generated ?? 0} tickets, but some failed: ${json.errors.join('; ')}`)
-    else if (!json.generated && !json.skipped) setMessage('No active registrations found for this event — add or import participants first.')
-    else setMessage(`Generated ${json.generated} new tickets with unique QR tokens${skippedNote}. Next: Email tickets → “Send to participants”.`)
+    if (json.error) {
+      setMessage(json.error)
+      toast.error('Ticket generation failed', json.error)
+    } else if (json.errors?.length) {
+      const m = `Generated ${json.generated ?? 0} tickets, but some failed: ${json.errors.join('; ')}`
+      setMessage(m)
+      toast.error('Some tickets failed', `${json.generated ?? 0} generated, ${json.errors.length} failed.`)
+    } else if (!json.generated && !json.skipped) {
+      setMessage('No active registrations found for this event — add or import participants first.')
+      toast.info('Nothing to generate', 'No active registrations yet — add or import participants first.')
+    } else {
+      const m = `Generated ${json.generated} new tickets with unique QR tokens${skippedNote}. Next: Email tickets → “Send to participants”.`
+      setMessage(m)
+      toast.success('Tickets generated', `${json.generated} new tickets with unique QR tokens${skippedNote}.`)
+    }
     router.refresh()
   }
 

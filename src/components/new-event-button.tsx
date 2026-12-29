@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field } from '@/components/ui/primitives'
 import { Input, Textarea } from '@/components/ui/form'
+import { useToast } from '@/components/ui/toast'
 import { eventSchema } from '@/lib/schemas'
 
 function localInput(d: Date) {
@@ -28,6 +29,7 @@ function slugify(name: string) {
 
 export function NewEventButton() {
   const router = useRouter()
+  const toast = useToast()
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<string | null>(null)
@@ -101,9 +103,13 @@ export function NewEventButton() {
       if (!slugTaken) break
     }
     setSaving(false)
-    if (!data) return setErrors(lastError ?? 'Could not create the event')
+    if (!data) {
+      toast.error('Could not create the event', lastError ?? 'Please try again.')
+      return setErrors(lastError ?? 'Could not create the event')
+    }
     setOpen(false)
     setSlugEdited(false)
+    toast.success('Event created', 'Continue with import, tickets and volunteers.')
     router.push(`/events/${data.id}`)
     router.refresh()
   }
