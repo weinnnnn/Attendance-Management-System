@@ -231,7 +231,7 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
             <Field
               label="From address"
               htmlFor="from-addr"
-              hint="Must be a verified sender on your provider. Resend test mode: use onboarding@resend.dev (sends only to your own account email) until you verify a domain."
+              hint="Must match your provider: Gmail SMTP → your full Gmail address; Resend test mode → onboarding@resend.dev (sends only to the account owner) until a domain is verified."
             >
               <Input id="from-addr" type="email" value={form.from_address} onChange={(e) => setForm({ ...form, from_address: e.target.value })} />
             </Field>

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServerSupabase } from '@/lib/supabase/server'
 import { getSessionUser, isAdminRole } from '@/lib/rbac'
+import { resolveProvider } from '@/lib/email/provider'
 
 /** Create a bulk email job: recipients are queued as email_logs for the worker. */
 export async function POST(request: NextRequest) {
@@ -32,6 +33,23 @@ export async function POST(request: NextRequest) {
     .single()
   if (!event) return NextResponse.json({ error: 'Event not found or not authorized' }, { status: 403 })
 
+  // The provider follows System Settings (resend/brevo/smtp) — switch it on
+  // the Settings page, no code or deploy needed. Fail fast with a clear
+  // message if its credentials are missing, instead of queuing a dead job.
+  const { data: settings } = await supabase
+    .from('system_settings')
+    .select('email_provider')
+    .maybeSingle()
+  const provider = (settings?.email_provider ?? 'resend') as 'resend' | 'brevo' | 'smtp'
+  try {
+    resolveProvider(provider)
+  } catch (e) {
+    return NextResponse.json(
+      { error: `Email provider "${provider}" is not configured: ${e instanceof Error ? e.message : 'missing credentials'}` },
+      { status: 400 }
+    )
+  }
+
   // recipients: registrations with a generated, non-revoked ticket
   let query = supabase
     .from('event_registrations')
@@ -56,6 +74,7 @@ export async function POST(request: NextRequest) {
     .insert({
       event_id: body.event_id,
       job_type: 'ticket',
+      provider,
       from_name: body.from_name,
       from_address: body.from_address,
       reply_to: body.reply_to || null,

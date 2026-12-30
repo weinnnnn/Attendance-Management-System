@@ -91,14 +91,16 @@ export async function POST(request: NextRequest) {
   }
 
   // email the credentials directly from the server
-  const { data: settings } = await admin.from('system_settings').select('org_email, default_sender_name').maybeSingle()
+  // provider follows System Settings (resend/brevo/smtp) — switch on the
+  // Settings page; credentials live in server env vars
+  const { data: settings } = await admin.from('system_settings').select('org_email, default_sender_name, email_provider').maybeSingle()
   const fromAddress = settings?.org_email ?? process.env.RESEND_FROM ?? 'onboarding@resend.dev'
   const fromName = settings?.default_sender_name ?? 'Events Team'
 
   let emailSent = false
   let emailError: string | null = null
   try {
-    const provider = resolveProvider('resend')
+    const provider = resolveProvider(settings?.email_provider ?? 'resend')
     const result = await provider.send({
       from_name: fromName,
       from: fromAddress,
