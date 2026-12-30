@@ -58,16 +58,25 @@ export async function POST(request: NextRequest) {
 
   // profile, role, volunteer record, assignment (service client; still validated)
   await service.from('profiles').upsert({ id: authUser.id, full_name: body.full_name }, { onConflict: 'id' })
-  await service.from('user_roles').upsert(
-    { user_id: authUser.id, role: 'volunteer' },
-    { onConflict: 'user_id' }
-  )
-  const { data: vol, error: volErr } = await service
+  // Role: grant 'volunteer' only to accounts without a role. Inviting an
+  // existing admin as a volunteer must never demote them (it used to lock the
+  // admin out of every admin page).
+  const { data: existingRole } = await service.from('user_roles').select('role').eq('user_id', authUser.id).maybeSingle()
+  if (!existingRole) {
+    const { error: roleErr } = await service
+      .from('user_roles')
+      .upsert({ user_id: authUser.id, role: 'volunteer' }, { onConflict: 'user_id' })
+    if (roleErr) return NextResponse.json({ error: roleErr.message }, { status: 500 })
+  }
+  // Volunteer record: create it if missing; an already-active volunteer stays
+  // active (re-inviting them to a second event used to reset them to 'invited'
+  // and revoke their access to the first event).
+  const { error: volErr } = await service
     .from('volunteers')
-    .upsert({ user_id: authUser.id, label: body.label, status: 'invited' }, { onConflict: 'user_id' })
-    .select('id')
-    .single()
+    .upsert({ user_id: authUser.id, label: body.label, status: 'invited' }, { onConflict: 'user_id', ignoreDuplicates: true })
   if (volErr) return NextResponse.json({ error: volErr.message }, { status: 500 })
+  const { data: vol } = await service.from('volunteers').select('id').eq('user_id', authUser.id).single()
+  if (!vol) return NextResponse.json({ error: 'Could not create the volunteer record' }, { status: 500 })
 
   const { error: assignErr } = await service.from('event_volunteers').upsert(
     { event_id: body.event_id, volunteer_id: vol.id, can_correct: body.can_correct ?? false, status: 'active' },

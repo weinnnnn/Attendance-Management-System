@@ -13,8 +13,13 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ provid
     return NextResponse.json({ error: 'Unknown provider' }, { status: 404 })
   }
 
+  // fail closed: without a configured secret the endpoint must not accept
+  // anonymous requests that can flip delivery statuses
   const secret = process.env.EMAIL_WEBHOOK_SECRET
-  if (secret && request.headers.get('x-webhook-secret') !== secret) {
+  if (!secret) {
+    return NextResponse.json({ error: 'EMAIL_WEBHOOK_SECRET is not configured on this deployment' }, { status: 500 })
+  }
+  if (request.headers.get('x-webhook-secret') !== secret) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 

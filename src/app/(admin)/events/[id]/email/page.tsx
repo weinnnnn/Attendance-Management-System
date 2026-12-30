@@ -43,6 +43,7 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
   const [jobs, setJobs] = useState<JobRow[]>([])
   const [failures, setFailures] = useState<{ to_email: string; error_message: string | null }[]>([])
   const [showPreview, setShowPreview] = useState(false)
+  const [retrying, setRetrying] = useState<string | null>(null)
 
   useMemo(() => {
     params.then(async (p) => {
@@ -120,6 +121,16 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
       }
     }
 
+    // An empty list must stop here: the send API reads an explicit list as
+    // "exactly these people", and we never want a resend to everyone by accident.
+    if (!ids.length) {
+      setSending(false)
+      const none = 'Nothing to send — every participant with a ticket has already received this email.'
+      setResult(none)
+      toast.info(none)
+      return
+    }
+
     const res = await fetch('/api/email/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -140,8 +151,37 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
       `${json.queued ?? 0} emails queued`,
       workerMsg ? workerMsg.replace(/^Worker: /, '') : 'Sending started immediately.'
     )
-    const supabase2 = createClient()
-    const { data: jobRows } = await supabase2
+    await refreshJobs()
+    router.refresh()
+  }
+
+  /** Re-queue only the failed recipients of a job, then run the worker. */
+  async function retryFailed(job: JobRow) {
+    if (!job.id || retrying === job.id) return
+    setRetrying(job.id)
+    setError(null)
+    try {
+      const res = await fetch(`/api/email/jobs/${job.id}/retry`, { method: 'POST' })
+      const json = (await res.json()) as { requeued?: number; error?: string }
+      if (!res.ok) {
+        toast.error('Could not retry this job', json.error ?? 'Please try again.')
+        return setError(json.error ?? 'Could not retry this job')
+      }
+      setResult(`Retrying ${json.requeued} failed email${json.requeued === 1 ? '' : 's'}…`)
+      const workerMsg = await triggerWorker()
+      setResult(workerMsg ?? 'Worker finished.')
+      if (workerMsg?.includes('failed.')) toast.success('Retry finished', workerMsg.replace(/^Worker: /, ''))
+    } finally {
+      setRetrying(null)
+      await refreshJobs()
+      router.refresh()
+    }
+  }
+
+  async function refreshJobs() {
+    if (!eventId) return
+    const supabase = createClient()
+    const { data: jobRows } = await supabase
       .from('email_jobs')
       .select('id, status, subject, total_recipients, processed, failed, created_at')
       .eq('event_id', eventId)
@@ -150,7 +190,7 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
     setJobs((jobRows ?? []) as JobRow[])
     const jobIds = (jobRows ?? []).map((j) => j.id)
     if (jobIds.length) {
-      const { data: failedLogs } = await supabase2
+      const { data: failedLogs } = await supabase
         .from('email_logs')
         .select('to_email, error_message')
         .in('job_id', jobIds)
@@ -158,8 +198,9 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
         .order('created_at', { ascending: false })
         .limit(10)
       setFailures((failedLogs ?? []) as { to_email: string; error_message: string | null }[])
+    } else {
+      setFailures([])
     }
-    router.refresh()
   }
 
   async function triggerWorker(): Promise<string | null> {
@@ -172,10 +213,12 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
       const res = await fetch('/api/email/process', { method: 'POST' })
       if (res.status === 401) return 'Worker could not start (authorization). Emails will send on the daily schedule — try "Run worker now" again.'
       const json = (await res.json()) as { sent?: number; failed?: number; remaining?: number; error?: string }
-      if (json.error) return `Worker error: ${json.error}`
       sent += json.sent ?? 0
       failed += json.failed ?? 0
       remaining = json.remaining ?? 0
+      // a job whose provider is unconfigured is marked failed and skipped;
+      // report it but keep the counts of everything that did go out
+      if (json.error) return `Worker: ${sent} sent, ${failed} failed. ${json.error}`
       if (!remaining) break
     }
     return remaining
@@ -188,16 +231,7 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
     setResult('Running worker…')
     const msg = await triggerWorker()
     setResult(msg ?? 'Worker finished.')
-    if (eventId) {
-      const supabase = createClient()
-      const { data: jobRows } = await supabase
-        .from('email_jobs')
-        .select('id, status, subject, total_recipients, processed, failed, created_at')
-        .eq('event_id', eventId)
-        .order('created_at', { ascending: false })
-        .limit(20)
-      setJobs((jobRows ?? []) as JobRow[])
-    }
+    await refreshJobs()
     router.refresh()
   }
 
@@ -272,7 +306,7 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
           ) : (
             <table className="data-table mt-3 w-full text-sm">
               <thead>
-                <tr><th scope="col">Subject</th><th scope="col">Status</th><th scope="col">Sent</th><th scope="col">Failed</th><th scope="col">Created</th></tr>
+                <tr><th scope="col">Subject</th><th scope="col">Status</th><th scope="col">Sent</th><th scope="col">Failed</th><th scope="col">Created</th><th scope="col"><span className="sr-only">Actions</span></th></tr>
               </thead>
               <tbody>
                 {jobs.map((j) => (
@@ -284,6 +318,13 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
                     <td className="tabular-nums">{j.processed}/{j.total_recipients}</td>
                     <td className="tabular-nums">{j.failed}</td>
                     <td className="text-[var(--muted-foreground)]">{fmtDateTime(j.created_at)}</td>
+                    <td className="text-right">
+                      {j.failed > 0 && j.status !== 'processing' ? (
+                        <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => retryFailed(j)} disabled={retrying === j.id}>
+                          {retrying === j.id ? 'Retrying…' : 'Retry failed'}
+                        </Button>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -301,7 +342,7 @@ export default function EmailPage({ params }: { params: Promise<{ id: string }> 
                 ))}
               </ul>
               <p className="mt-2 text-xs text-[var(--muted-foreground)]">
-                Common causes: unverified “From address” on your email provider, or recipient limit reached. Fix the cause, then uncheck “Only send to participants who have not received this email yet” to retry.
+                Common causes: unverified “From address” on your email provider, or wrong provider credentials. Fix the cause (System settings → Email provider → Send test email), then use “Retry failed” next to the job — it re-sends only to the failed recipients, never to everyone.
               </p>
             </div>
           ) : null}

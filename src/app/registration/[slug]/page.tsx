@@ -46,6 +46,24 @@ export default async function ScannerPage({ params }: { params: Promise<{ slug: 
     )
   }
 
+  // The scan API only accepts ACTIVE volunteers (is_event_volunteer). Without
+  // this check the page loaded normally and every scan failed with a confusing
+  // "not authorized for this event".
+  const volunteerStatus = (assignment?.volunteers as unknown as { status?: string } | null)?.status
+  if (!isAdmin && volunteerStatus && volunteerStatus !== 'active') {
+    return (
+      <main className="flex min-h-dvh items-center justify-center p-6">
+        <div className="glass max-w-sm p-8 text-center">
+          <h1 className="text-lg font-semibold">Account not activated yet</h1>
+          <p className="mt-2 text-sm text-[var(--muted-foreground)]">
+            Your volunteer account is still marked “{volunteerStatus}”. Ask the event administrator to activate it on
+            the Volunteers page, then reload this page to start scanning.
+          </p>
+        </div>
+      </main>
+    )
+  }
+
   // roster: minimum necessary data only (name, reg number, token) for offline validation
   const { data: rosterRows } = await supabase
     .from('event_registrations')

@@ -66,6 +66,7 @@ export function ScannerApp({
   const queueRef = useRef<QueueStore | null>(null)
   const deviceRef = useRef<string>('')
   const lastScanRef = useRef<{ token: string; at: number }>({ token: '', at: 0 })
+  const inFrameRef = useRef({ token: '', at: 0 })
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const controlsRef = useRef<{ stop: () => void; switchTorch?: (on: boolean) => Promise<void> } | null>(null)
   const rosterRef = useRef(roster)
@@ -283,7 +284,19 @@ export function ScannerApp({
       const videoEl = videoRef.current
       if (!videoEl) return setCameraError('Video element not ready — try again.')
       const controls = await reader.decodeFromVideoDevice(undefined, videoEl, (result) => {
-        if (result) void processToken(result.getText())
+        if (!result) return
+        const text = result.getText()
+        // While a code stays in frame the decoder reports it many times a
+        // second. Treat a report as a NEW scan only when it is a different
+        // code, or when no code was decoded for a moment (the previous one
+        // left the frame) — otherwise a ticket held in front of the camera
+        // times itself out a few seconds after it was timed in.
+        const now = Date.now()
+        const sameCode = inFrameRef.current.token === text
+        const gap = now - inFrameRef.current.at
+        inFrameRef.current = { token: text, at: now }
+        if (sameCode && gap < 800) return
+        void processToken(text)
       })
       controlsRef.current = {
         stop: () => controls.stop(),

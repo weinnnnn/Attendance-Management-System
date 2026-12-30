@@ -86,8 +86,21 @@ GitHub** — they live only in Vercel/Supabase dashboards or your local
 
 ## 4. Email provider
 
-QRTAMS is provider-independent (`src/lib/email/provider.ts`). Switching providers
-means changing env vars — no code changes.
+QRTAMS is provider-independent (`src/lib/email/provider.ts`). Set the
+credentials of the provider(s) you want to use as Vercel environment variables,
+then pick the active one in the app: **System settings → Email provider → Save →
+Send test email**. Switching providers never requires a code change or redeploy
+(the test email goes to the organization address and reports configuration
+errors verbatim).
+
+| Provider | Environment variables | Notes |
+|---|---|---|
+| Resend | `RESEND_API_KEY` | Without a verified domain, Resend's test mode delivers only to your own account address, from `onboarding@resend.dev`. |
+| Brevo | `BREVO_API_KEY` | |
+| SMTP | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Gmail works only with an App Password (Google Account → Security → 2-Step Verification → App passwords); the account password is rejected with `535-5.7.8`. Sending from Gmail is limited to ~500 recipients/day and the From address must be the Gmail address itself. |
+
+Adding or changing a variable in Vercel requires a redeploy before the running
+app sees it (Deployments → latest → ⋯ → Redeploy).
 
 ### a) Testing with a personal email first
 1. Sign up at resend.com (free tier) → **API Keys** → create a key.

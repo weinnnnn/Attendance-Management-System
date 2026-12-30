@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 
-const PUBLIC_PATHS = ['/login', '/reset-password', '/auth', '/t/', '/registration/']
+const PUBLIC_PATHS = ['/login', '/reset-password', '/auth', '/t/', '/d/', '/registration/']
 
 /**
  * Session refresh + route guarding. Authorization itself is enforced by RLS

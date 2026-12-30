@@ -185,7 +185,7 @@ export async function GET(
     const [{ data: evs }, { data: logs }] = await Promise.all([
       supabase
         .from('event_volunteers')
-        .select('volunteers(id, label, status), can_scan, can_correct, status')
+        .select('volunteers(id, user_id, label, status), can_scan, can_correct, status')
         .eq('event_id', eventId),
       supabase
         .from('attendance_logs')
@@ -196,9 +196,10 @@ export async function GET(
     title = 'Volunteer activity'
     headers = ['Volunteer', 'Access Status', 'Scans', 'Time-ins', 'Time-outs', 'Conflicts', 'Last Activity', 'Scan Perm', 'Correct Perm']
     rows = (evs ?? []).flatMap((ev) => {
-      const v = ev.volunteers as unknown as { id: string; label: string; status: string } | null
+      // attendance_logs.volunteer_id stores the auth user id, not volunteers.id
+      const v = ev.volunteers as unknown as { id: string; user_id: string; label: string; status: string } | null
       if (!v) return []
-      const mine = logList.filter((l) => l.volunteer_id === v.id)
+      const mine = logList.filter((l) => l.volunteer_id === v.user_id)
       const last = mine
         .map((l) => l.scanned_at as string)
         .filter(Boolean)

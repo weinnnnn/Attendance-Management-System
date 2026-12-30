@@ -23,7 +23,7 @@ Built for **Next.js 16 (App Router) + TypeScript + Tailwind CSS + Supabase
 | Ticket builder (uploaded background, positioned fields, live preview) | `/events/[id]/tickets` |
 | Unique QR tokens (128-bit opaque, revocable, no PII inside the QR) | `qr_tokens`, `create_ticket()` RPC |
 | PDF ticket rendering + secure download links | `src/lib/ticket-pdf.ts`, `/t/<download_token>` |
-| Email: provider abstraction (Resend / Brevo / SMTP), bulk queue, webhooks | `src/lib/email/provider.ts`, `/api/email/*` |
+| Email: provider abstraction (Resend / Brevo / SMTP) switched in System settings, bulk queue with retry-failed, per-recipient log, test email | `src/lib/email/provider.ts`, `/api/email/*`, `/settings` |
 | Time-in / time-out alternation, atomic via `record_scan()` RPC | `supabase/migrations/0001_init.sql` |
 | Offline scanner PWA (IndexedDB queue, sync, conflict flagging) | `src/components/scanner-app.tsx`, `src/lib/offline-queue.ts` |
 | Attendance evaluation (configurable %, minutes, sessions) | `/events/[id]/evaluation`, `evaluate_registrations()` RPC |
@@ -41,10 +41,12 @@ npm run dev                       # http://localhost:3000
 ```
 
 Run the database migrations in your Supabase project (SQL Editor → paste each file
-in order):
+in order; `0001`–`0008` at the time of writing):
 
 1. `supabase/migrations/0001_init.sql` — schema, RLS, RPCs
 2. `supabase/migrations/0002_seed.sql` — defaults + a development seed event (optional)
+3. `0003`–`0008` — incremental fixes; every file is idempotent where it can be
+   and each one's header comment explains the incident it fixes
 
 Create your first user in Supabase Auth, then grant it the super-admin role:
 
@@ -56,7 +58,7 @@ insert into public.user_roles (user_id, role) values ('<auth-user-uuid>', 'super
 ## Tests
 
 ```bash
-npm test          # vitest — 44 unit tests across 6 suites
+npm test          # vitest — 70 unit tests across 9 suites
 npm run build     # verifies the full app compiles and prerenders
 ```
 

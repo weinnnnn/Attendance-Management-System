@@ -119,6 +119,11 @@ export class SmtpProvider implements EmailProvider {
         host: this.host,
         port: this.port,
         secure: this.port === 465,
+        // without a timeout a black-holed SMTP connection hangs the whole
+        // serverless worker until the platform kills it (logs stuck 'sending')
+        connectionTimeout: 15_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 30_000,
         auth: { user: this.user, pass: this.pass },
       })
     }
@@ -133,6 +138,7 @@ export class SmtpProvider implements EmailProvider {
         to: msg.to,
         ...(msg.cc?.length ? { cc: msg.cc } : {}),
         ...(msg.bcc?.length ? { bcc: msg.bcc } : {}),
+        ...(msg.reply_to ? { replyTo: msg.reply_to } : {}),
         subject: msg.subject,
         html: msg.html,
         ...(msg.text ? { text: msg.text } : {}),
@@ -153,14 +159,18 @@ export function resolveProvider(provider: string): EmailProvider {
     case 'brevo':
       if (!process.env.BREVO_API_KEY) throw new Error('BREVO_API_KEY not configured')
       return new BrevoProvider(process.env.BREVO_API_KEY)
-    case 'smtp':
-      if (!process.env.SMTP_HOST) throw new Error('SMTP_HOST not configured')
+    case 'smtp': {
+      // fail fast with a precise message — the send API surfaces this to the
+      // admin instead of queuing a job that can never go out
+      const missing = (['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS'] as const).find((k) => !process.env[k])
+      if (missing) throw new Error(`${missing} not configured`)
       return new SmtpProvider(
-        process.env.SMTP_HOST,
+        process.env.SMTP_HOST!,
         Number(process.env.SMTP_PORT ?? 587),
-        process.env.SMTP_USER ?? '',
-        process.env.SMTP_PASS ?? ''
+        process.env.SMTP_USER!,
+        process.env.SMTP_PASS!
       )
+    }
     case 'resend':
     default:
       if (!process.env.RESEND_API_KEY) throw new Error('RESEND_API_KEY not configured')

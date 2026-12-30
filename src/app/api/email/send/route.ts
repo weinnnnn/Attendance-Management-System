@@ -21,7 +21,20 @@ export async function POST(request: NextRequest) {
     cc?: string
     bcc?: string
     attachment_kind: 'ticket_pdf' | 'ticket_link' | 'none'
-    registration_ids: string[] // empty = all active with tickets
+    /**
+     * undefined/omitted = every active registration with a valid ticket.
+     * An explicit array = exactly those registrations — an EMPTY array is a
+     * 400, never "everyone": the Email page's "only unsent" filter can produce
+     * an empty list, and that must not turn into a full resend.
+     */
+    registration_ids?: string[]
+  }
+
+  if (body.registration_ids !== undefined && !Array.isArray(body.registration_ids)) {
+    return NextResponse.json({ error: 'registration_ids must be an array' }, { status: 400 })
+  }
+  if (body.registration_ids !== undefined && body.registration_ids.length === 0) {
+    return NextResponse.json({ error: 'No recipients selected — everyone in this list has already received this email.' }, { status: 400 })
   }
 
   const supabase = await createServerSupabase()
@@ -58,7 +71,7 @@ export async function POST(request: NextRequest) {
     .eq('status', 'active')
     .is('deleted_at', null)
     .not('participants.email', 'is', null)
-  if (body.registration_ids?.length) query = query.in('id', body.registration_ids)
+  if (body.registration_ids) query = query.in('id', body.registration_ids)
 
   const { data: regs, error } = await query
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
@@ -66,6 +79,12 @@ export async function POST(request: NextRequest) {
   const recipients = (regs ?? []).filter((r) => r.tickets?.some((t: { status: string }) => t.status !== 'revoked'))
   if (!recipients.length) {
     return NextResponse.json({ error: 'No recipients with valid tickets/emails found. Generate tickets first.' }, { status: 400 })
+  }
+  if (body.registration_ids && recipients.length < body.registration_ids.length) {
+    return NextResponse.json(
+      { error: 'Some selected registrations are no longer active or have no valid ticket. Refresh and try again.' },
+      { status: 400 }
+    )
   }
 
   const idempotencyKey = `job-${body.event_id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`

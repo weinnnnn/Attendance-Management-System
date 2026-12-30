@@ -17,9 +17,30 @@ export function SettingsForm({
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
 
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm({ ...form, [k]: e.target.value })
+
+  /** Sends one real message through the saved provider to the organization email. */
+  async function sendTestEmail() {
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const res = await fetch('/api/settings/test-email', { method: 'POST' })
+      const json = (await res.json()) as { ok?: boolean; provider?: string; to?: string; error?: string }
+      if (res.ok && json.ok) {
+        setTestResult({ ok: true, text: `Test email sent to ${json.to} via ${json.provider}. Check the inbox (and the spam folder).` })
+      } else {
+        setTestResult({ ok: false, text: json.error ?? 'The test email could not be sent.' })
+      }
+    } catch {
+      setTestResult({ ok: false, text: 'Network error — the test email could not be sent.' })
+    } finally {
+      setTesting(false)
+    }
+  }
 
   async function save() {
     setSaving(true)
@@ -44,7 +65,11 @@ export function SettingsForm({
         <Field label="Organization name" htmlFor="org-name"><Input id="org-name" value={String(form.org_name)} onChange={set('org_name')} /></Field>
         <Field label="Organization email" htmlFor="org-email"><Input id="org-email" type="email" value={String(form.org_email)} onChange={set('org_email')} /></Field>
         <Field label="Default sender name" htmlFor="sender"><Input id="sender" value={String(form.default_sender_name)} onChange={set('default_sender_name')} /></Field>
-        <Field label="Email provider" htmlFor="provider" hint="Credentials live in server env vars, never here">
+        <Field
+          label="Email provider"
+          htmlFor="provider"
+          hint="Credentials live in server env vars, never here. Save first, then send a test email to confirm the saved provider works on this deployment."
+        >
           <Select id="provider" value={String(form.email_provider)} onChange={set('email_provider')}>
             <option value="resend">Resend</option>
             <option value="brevo">Brevo</option>
@@ -67,7 +92,17 @@ export function SettingsForm({
       </div>
       {message ? <p role="status" className="text-sm text-[var(--success)]">{message}</p> : null}
       {error ? <p role="alert" className="text-sm text-[var(--danger)]">{error}</p> : null}
-      <Button onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</Button>
+      {testResult ? (
+        <p role={testResult.ok ? 'status' : 'alert'} className={`text-sm ${testResult.ok ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>
+          {testResult.text}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</Button>
+        <Button variant="secondary" onClick={sendTestEmail} disabled={testing}>
+          {testing ? 'Sending test email…' : 'Send test email'}
+        </Button>
+      </div>
     </div>
   )
 }

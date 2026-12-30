@@ -10,9 +10,11 @@ export const maxDuration = 60
 const BATCH = 25 // rate-limit friendly
 const MAX_BATCHES_PER_RUN = 20 // up to 500 emails per invocation
 const BATCH_PAUSE_MS = 250 // stay well under provider burst limits
+/** A job left 'processing' longer than this is treated as abandoned (crashed run). */
+const STALE_PROCESSING_MS = 15 * 60 * 1000
 
 /**
- * Email worker — invoked by Vercel Cron (every minute) or manually by an admin.
+ * Email worker — invoked by Vercel Cron (daily on Hobby) or manually by an admin.
  * Runs with the service role because queued jobs must be processed outside any
  * single user's RLS scope; it only touches email_jobs/email_logs and reads
  * registration data for placeholder resolution.
@@ -27,6 +29,15 @@ async function processJobs() {
   let totalSent = 0
   let totalFailed = 0
   let totalRemaining = 0
+  const jobErrors: string[] = []
+
+  // Safety net: the cron and an admin's "Run worker now" can overlap, and a
+  // run can be killed mid-flight. Re-queue anything stuck in 'processing'.
+  await supabase
+    .from('email_jobs')
+    .update({ status: 'pending' })
+    .eq('status', 'processing')
+    .lt('started_at', new Date(Date.now() - STALE_PROCESSING_MS).toISOString())
 
   for (let jobNo = 0; jobNo < 3; jobNo++) {
     // claim one pending job (oldest first)
@@ -39,7 +50,16 @@ async function processJobs() {
     const job = jobs?.[0]
     if (!job) break
 
-    await supabase.from('email_jobs').update({ status: 'processing', started_at: new Date().toISOString() }).eq('id', job.id)
+    // Atomic claim: the status flip only lands if the job is still 'pending'.
+    // If another worker claimed it first we stop here — otherwise two workers
+    // would send the same batch twice.
+    const { data: claimed } = await supabase
+      .from('email_jobs')
+      .update({ status: 'processing', started_at: new Date().toISOString() })
+      .eq('id', job.id)
+      .eq('status', 'pending')
+      .select('id')
+    if (!claimed?.length) break
 
     const { data: event } = await supabase.from('events').select('*').eq('id', job.event_id).single()
 
@@ -61,8 +81,12 @@ async function processJobs() {
     try {
       provider = resolveProvider(job.provider)
     } catch (e) {
+      // One mis-configured job must not block the jobs queued behind it
+      // (they may use a different provider) — mark it and move on.
+      const message = e instanceof Error ? e.message : 'provider config error'
       await supabase.from('email_jobs').update({ status: 'failed', finished_at: new Date().toISOString() }).eq('id', job.id)
-      return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : 'provider config error' }, { status: 500 })
+      jobErrors.push(`Job ${job.id}: ${message}`)
+      continue
     }
 
     let sent = 0
@@ -202,10 +226,16 @@ async function processJobs() {
 
     totalSent += sent
     totalFailed += failed
-    totalRemaining += remaining ?? 0
+    // Report what is still waiting overall — not a running sum, which would
+    // double-count a job that was revisited for its retry attempts.
+    totalRemaining = remaining ?? 0
   }
 
-  return NextResponse.json({ ok: true, sent: totalSent, failed: totalFailed, remaining: totalRemaining })
+  return NextResponse.json(
+    jobErrors.length
+      ? { ok: false, error: jobErrors.join('; '), sent: totalSent, failed: totalFailed, remaining: totalRemaining }
+      : { ok: true, sent: totalSent, failed: totalFailed, remaining: totalRemaining }
+  )
 }
 
 type EmailLogRow = { id: string; registration_id: string; to_email: string; attempts: number }

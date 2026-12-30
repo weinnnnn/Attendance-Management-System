@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/primitives'
 import { Input } from '@/components/ui/form'
 import { ThemeToggle } from '@/components/theme-toggle'
+import { safeNext } from '@/lib/safe-next'
 
 /** Map raw Supabase auth errors to plain, actionable language. */
 function friendlyError(message: string): string {
@@ -48,7 +49,7 @@ export default function LoginPage() {
     setLoading(false)
     // read ?next from the URL at submit time (safe for static prerendering)
     const next = new URLSearchParams(window.location.search).get('next')
-    router.replace(next && next.startsWith('/') ? next : '/dashboard')
+    router.replace(safeNext(next))
     router.refresh()
   }
 
